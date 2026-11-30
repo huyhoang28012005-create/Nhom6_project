@@ -213,6 +213,19 @@ def test_two_classes_same_lecturer_same_time_second_fails():
     assert len(res.assigned) == 1 and len(res.unassigned) == 1
     assert res.unassigned[0].reasons[0].code == V.LECTURER_TIME_CONFLICT
 
+def test_unassigned_higher_priority_class_still_blocks_lecturer():
+    rooms = [room(1, 40)]
+    requests = [
+        req(1, n=100, lec="GV A"),
+        req(2, n=30, lec="GV A"),
+    ]
+
+    res = allocate(requests, rooms)
+
+    assert len(res.assigned) == 0
+    assert [u.session_id for u in res.unassigned] == [1, 2]
+    assert res.unassigned[0].reasons[0].code == V.ROOM_CAPACITY
+    assert res.unassigned[1].reasons[0].code == V.LECTURER_TIME_CONFLICT
 
 def test_no_rooms_at_all():
     res = allocate([req(1)], [])
