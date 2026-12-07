@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  ApiError,
   apiFetch,
   checkBackendAlive,
   clearAuthSession,
@@ -573,10 +574,14 @@ function SearchRoomsView({
   const [roomType, setRoomType] = useState("Tất cả");
   const [onlyFree, setOnlyFree] = useState(false);
   const [q, setQ] = useState("");
-  const [rooms, setRooms] = useState<RoomItem[]>(FALLBACK_ROOMS);
+  const [rooms, setRooms] = useState<RoomItem[]>([]);
+  const [searchState, setSearchState] = useState<"loading" | "ready" | "error">("loading");
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     if (!online) return;
+    const controller = new AbortController();
+    setSearchState("loading");
     const params = new URLSearchParams({
       weekday: String(weekday),
       shift: String(shift),
@@ -587,14 +592,32 @@ function SearchRoomsView({
     if (roomType !== "Tất cả") params.set("room_type", roomType);
     if (q.trim()) params.set("q", q.trim());
 
-    apiFetch<{ rooms: RoomItem[] }>(`/api/lookup/available-rooms?${params.toString()}`)
-      .then((d) => setRooms(d.rooms))
-      .catch(() => {});
-  }, [online, weekday, shift, building, minCap, roomType, onlyFree, q]);
+    apiFetch<{ rooms: RoomItem[] }>(`/api/lookup/available-rooms?${params}`, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setRooms(data.rooms);
+        setSearchState("ready");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSearchState("error");
+      });
+    return () => controller.abort();
+  }, [online, weekday, shift, building, minCap, roomType, onlyFree, q, retry]);
 
   const filtered = online
     ? rooms
-    : rooms.filter((r) => r.room_code.toLowerCase().includes(q.toLowerCase()) && r.capacity >= minCap);
+    : FALLBACK_ROOMS.map((room) => {
+        const sessions = FALLBACK_SESSIONS.filter((s) => s.room_id === room.id && s.weekday === weekday);
+        const occupying = sessions.find((s) => s.shift === shift);
+        return { ...room, is_available: !occupying, occupying_class: occupying?.class_code,
+          busy_shifts: sessions.flatMap((s) => s.shift === null ? [] : [s.shift]) };
+      }).filter((room) =>
+        room.capacity >= minCap &&
+        (building === "Tất cả" || room.building === building) &&
+        (roomType === "Tất cả" || room.room_type === roomType) &&
+        (!onlyFree || room.is_available) &&
+        `${room.room_code} ${room.building}`.toLowerCase().includes(q.trim().toLowerCase())
+      );
 
   return (
     <div className="space-y-5">
@@ -626,6 +649,7 @@ function SearchRoomsView({
               <option value={3}>Ca 3 (13:00 – 15:30)</option>
               <option value={4}>Ca 4 (15:45 – 18:00)</option>
               <option value={5}>Ca 5 (18:15 – 20:15)</option>
+              <option value={6}>Ca 6 (20:20 – 21:50)</option>
             </select>
           </Field>
           <Field label="Tòa nhà">
@@ -657,7 +681,13 @@ function SearchRoomsView({
 
         <div className="space-y-4">
           <input className={inp} placeholder="Tìm nhanh theo mã phòng hoặc tòa nhà (VD: A2-305, C3)…" value={q} onChange={(e) => setQ(e.target.value)} />
-          {filtered.length === 0 ? (
+          {online && searchState === "loading" ? (
+            <p role="status">Đang tra cứu phòng…</p>
+          ) : online && searchState === "error" ? (
+            <Card><p role="alert">Không tải được danh sách phòng.</p>
+              <Btn v="s" onClick={() => setRetry(retry + 1)}>Thử lại</Btn>
+            </Card>
+          ) : filtered.length === 0 ? (
             <Card>
               <Empty t="Không tìm thấy phòng phù hợp" d="Hãy thử chọn ca học khác hoặc giảm điều kiện lọc." />
             </Card>
@@ -795,7 +825,8 @@ function ActionFormView({
   const [err, setErr] = useState("");
 
   // Chế độ Sinh viên: Mượn phòng học nhóm / thảo luận
-  const [useDate, setUseDate] = useState("2026-11-28");
+  const today = new Date().toLocaleDateString("sv-SE");
+  const [useDate, setUseDate] = useState(today);
   const [shiftLabel, setShiftLabel] = useState("Ca 3 · 13:00");
   const [count, setCount] = useState("8");
 
@@ -856,7 +887,7 @@ function ActionFormView({
           room_id: rId,
           use_date: useDate,
           shift_label: shiftLabel,
-          attendee_count: Number(count) || 5,
+          attendee_count: Number(count),
           purpose: reason.trim(),
         }),
       });
@@ -940,7 +971,7 @@ function ActionFormView({
           </Field>
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Ngày sử dụng">
-              <input type="date" className={inp} value={useDate} onChange={(e) => setUseDate(e.target.value)} />
+              <input type="date" required min={today} className={inp} value={useDate} onChange={(e) => setUseDate(e.target.value)} />
             </Field>
             <Field label="Ca đăng ký">
               <select className={inp} value={shiftLabel} onChange={(e) => setShiftLabel(e.target.value)}>
@@ -951,7 +982,7 @@ function ActionFormView({
               </select>
             </Field>
             <Field label="Số thành viên">
-              <input type="number" className={inp} value={count} onChange={(e) => setCount(e.target.value)} />
+              <input type="number" required min={1} className={inp} value={count} onChange={(e) => setCount(e.target.value)} />
             </Field>
           </div>
           <Field label="Mục đích học tập / họp nhóm (ít nhất 10 ký tự)">
@@ -1004,13 +1035,19 @@ function HistoryView({
     load();
   }, [online]);
 
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
+
   const cancelBk = async (id: number) => {
+    setCancellingId(id);
     try {
       await apiFetch(`/api/bookings/${id}/cancel`, { method: "POST" });
       await load();
       showToast("Đã hủy yêu cầu đặt phòng");
-    } catch {
-      // Ignore
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await load();
+      showToast(err instanceof Error ? err.message : "Không thể hủy yêu cầu");
+    } finally {
+      setCancellingId(null);
     }
   };
 
@@ -1067,7 +1104,7 @@ function HistoryView({
               <div className="flex items-center gap-2">
                 <Chip t={mapTone[b.status]?.t || "x"}>{mapTone[b.status]?.l || b.status}</Chip>
                 {b.status === "PENDING" && (
-                  <Btn v="g" className="!h-8 !px-3 !text-xs !text-red-600" onClick={() => cancelBk(b.id)}>
+                  <Btn v="g" className="!h-8 !px-3 !text-xs !text-red-600" loading={cancellingId === b.id} disabled={cancellingId !== null} onClick={() => cancelBk(b.id)}>
                     Hủy
                   </Btn>
                 )}
