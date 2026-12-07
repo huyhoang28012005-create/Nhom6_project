@@ -82,13 +82,20 @@ npm run dev
 
 Khi chạy local hoặc trong Codespaces, để trống `VITE_API_URL` để Vite chuyển tiếp yêu cầu API tới backend ở cổng 8000. Trong Codespaces, chỉ cần mở cổng 8443 từ tab **Ports**. Nếu backend nằm ở máy khác, đặt `VITE_API_URL` thành URL backend mà trình duyệt truy cập được.
 
-### Bước 3: Chạy Bộ Kiểm thử Tự động (Unit + API Integration Tests)
+### Bước 3: Kiểm tra trước khi gửi thay đổi
+
+Chạy trong terminal mới từ thư mục gốc (backend dùng môi trường ảo đã cài ở bước 1):
 ```bash
 cd backend
-pytest -v
+python -m pytest -v
+cd ../frontend
+npm run typecheck
+npm run build
 ```
 
 ---
+
+[GitHub Actions](.github/workflows/checks.yml) chạy các kiểm tra trên khi push hoặc mở pull request.
 
 ## ☁️ HƯỚNG DẪN TRIỂN KHAI WEB ONLINE (RENDER + VERCEL)
 
