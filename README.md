@@ -53,6 +53,8 @@ Khi khởi chạy Backend lần đầu (`AUTO_SEED=true`), hệ thống tự đ�
 
 ## 🚀 HƯỚNG DẪN CÀI ĐẶT & CHẠY LOCAL
 
+Dùng Python 3.10+ và Node.js 22.12+ (hoặc Node.js 24). Mở hai terminal tại thư mục gốc dự án; giữ backend chạy trong terminal thứ nhất.
+
 ### Bước 1: Thiết lập & Chạy Backend (FastAPI)
 ```bash
 cd backend
@@ -72,11 +74,13 @@ uvicorn main:app --reload --port 8000
 ### Bước 2: Thiết lập & Chạy Frontend (React + Vite)
 ```bash
 cd frontend
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
 * Giao diện Web chạy tại: `http://localhost:8443` (cấu hình chuẩn tương thích Figma Make; hoặc chạy `npx vite --port 5173` cho cổng `5173`).
+
+Khi chạy local hoặc trong Codespaces, để trống `VITE_API_URL` để Vite chuyển tiếp yêu cầu API tới backend ở cổng 8000. Trong Codespaces, chỉ cần mở cổng 8443 từ tab **Ports**. Nếu backend nằm ở máy khác, đặt `VITE_API_URL` thành URL backend mà trình duyệt truy cập được.
 
 ### Bước 3: Chạy Bộ Kiểm thử Tự động (Unit + API Integration Tests)
 ```bash
