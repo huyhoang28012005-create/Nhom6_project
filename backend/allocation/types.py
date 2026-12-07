@@ -67,7 +67,7 @@ class Booking:
     """Một buổi học ĐÃ có phòng (nguồn: DB hoặc kết quả đã xếp trong lượt chạy này)."""
 
     session_id: int
-    room_id: int
+    room_id: int | None
     weekday: int
     start_time: time
     end_time: time

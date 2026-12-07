@@ -153,6 +153,16 @@ def allocate(
             result.unassigned.append(
                 Unplaced(req.session_id, req.class_code, explain_failure(req, sorted_rooms, bookings))
             )
+            bookings.append(
+                Booking(
+                    session_id=req.session_id,
+                    room_id=None,
+                    weekday=req.weekday,
+                    start_time=req.start_time,
+                    end_time=req.end_time,
+                    lecturer=req.lecturer,
+                )
+            )
             continue
 
         bookings.append(
