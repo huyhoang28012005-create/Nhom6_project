@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import csv
 import os
-from io import BytesIO
+from contextlib import contextmanager
+from io import BytesIO, StringIO
 
 os.environ["AUTO_SEED"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from database import Base, get_db
 from main import app
-from ops_router import seed_demo_dataset
+from models import CourseClass
+from ops_router import ensure_settings_and_shifts, seed_demo_dataset
 
 
 @pytest.fixture()
@@ -29,6 +32,9 @@ def client():
 
     with TestingSessionLocal() as db:
         seed_demo_dataset(db, reset=False)
+        # Keep workflow tests independent of the demo semester and wall clock.
+        ensure_settings_and_shifts(db).enforce_closure = False
+        db.commit()
 
     def override_get_db():
         db = TestingSessionLocal()
@@ -353,7 +359,7 @@ def test_booking_history_is_private_by_user_role(client: TestClient):
         json={
             "room_id": room["id"],
             "use_date": "2099-01-01",
-            "shift_label": "TEST_STUDENT",
+            "shift_label": "Ca 3",
             "attendee_count": 2,
             "purpose": "Kiểm thử lịch sử đặt phòng sinh viên",
         },
@@ -368,7 +374,7 @@ def test_booking_history_is_private_by_user_role(client: TestClient):
         json={
             "room_id": room["id"],
             "use_date": "2099-01-02",
-            "shift_label": "TEST_LECTURER",
+            "shift_label": "Ca 4",
             "attendee_count": 2,
             "purpose": "Kiểm thử lịch sử đặt phòng giảng viên",
         },
@@ -696,3 +702,119 @@ def test_issue_status_update_requires_admin_or_officer(
 
     issue = next(x for x in issues if x["id"] == issue_id)
     assert issue["status"] == "RESOLVED"
+
+@pytest.mark.parametrize("decision", ["APPROVE", "REJECT", "CANCEL"])
+def test_booking_final_decision_cannot_be_overwritten(client: TestClient, decision: str):
+    student = auth_header(client, "sv_minhanh")
+    officer = auth_header(client, "officer01")
+    room = client.get("/api/rooms").json()[0]
+    created = client.post("/api/bookings", headers=student, json={
+        "room_id": room["id"], "use_date": "2099-01-01", "shift_label": "Ca 1",
+        "attendee_count": 1, "purpose": "Học nhóm cuối kỳ",
+    })
+    assert created.status_code == 201
+    booking_id = created.json()["id"]
+    path = f"/api/bookings/{booking_id}"
+    if decision == "CANCEL":
+        result = client.post(f"{path}/cancel", headers=student)
+    else:
+        result = client.post(f"{path}/review", headers=officer, json={"action": decision})
+    assert result.status_code == 200
+    for action in ("APPROVE", "REJECT"):
+        assert client.post(f"{path}/review", headers=officer, json={"action": action}).status_code == 409
+    assert client.post(f"{path}/cancel", headers=student).status_code == 409
+    bookings = client.get("/api/bookings", headers=student).json()
+    booking = next(b for b in bookings if b["id"] == booking_id)
+    assert booking["status"] == {"CANCEL": "CANCELLED", "APPROVE": "APPROVED", "REJECT": "REJECTED"}[decision]
+
+
+def test_allocate_selected_pending_sessions(client: TestClient):
+    headers = auth_header(client, "officer01")
+
+    def assignments():
+        return {s["id"]: s["room_id"] for s in client.get("/api/timetable/sessions").json()}
+
+    before = assignments()
+    pending = [sid for sid, room in before.items() if room is None]
+    selected = pending[:2]
+    payload = {"session_ids": selected, "only_unassigned": True}
+    preview = client.post("/api/allocation/run", json=payload, headers=headers)
+    assert preview.status_code == 200
+    assert {p["session_id"] for p in preview.json()["assigned"]} == set(selected)
+    assert assignments() == before
+
+    result = client.post("/api/allocation/run", json={**payload, "apply": True}, headers=headers)
+    assert result.status_code == 200
+    after = assignments()
+    assert {sid for sid in before if before[sid] != after[sid]} == set(selected)
+
+    stale = client.post("/api/allocation/run", headers=headers, json={
+        "session_ids": [selected[0], pending[2]], "only_unassigned": True, "apply": True,
+    })
+    assert stale.status_code == 409
+    assert assignments() == after
+
+@pytest.mark.parametrize("fmt", ["csv", "xlsx"])
+def test_export_filters_weekday_and_building(client: TestClient, fmt: str):
+    headers = auth_header(client, "officer01")
+    sessions = client.get("/api/timetable/sessions").json()
+    rooms = {r["id"]: r for r in client.get("/api/rooms").json()}
+    selected = next(s for s in sessions if s["room_id"] is not None)
+    weekday = selected["weekday"]
+    building = rooms[selected["room_id"]]["building"]
+    classes = {c["id"]: c["class_code"] for c in client.get("/api/classes").json()}
+    expected = sorted(
+        classes[s["class_id"]] for s in sessions
+        if s["weekday"] == weekday and s["room_id"] and rooms[s["room_id"]]["building"] == building
+    )
+
+    result = client.get("/api/timetable/export", headers=headers,
+                        params={"fmt": fmt, "weekday": weekday, "building": building})
+    assert result.status_code == 200
+    if fmt == "csv":
+        rows = list(csv.DictReader(StringIO(result.content.decode("utf-8-sig"))))
+    else:
+        sheet = load_workbook(BytesIO(result.content)).active
+        values = iter(sheet.values)
+        columns = next(values)
+        rows = [dict(zip(columns, row)) for row in values]
+    assert sorted(row["class_code"] for row in rows) == expected
+    assert all(int(row["weekday"]) == weekday and row["building"] == building for row in rows)
+
+def test_unselected_pending_session_reserves_lecturer(client: TestClient):
+    headers = auth_header(client, "officer01")
+    classes = {c["class_code"]: c for c in client.get("/api/classes").json()}
+    course = classes["INT3401-01"]
+    other = classes["INT2204-01"]
+    sessions = client.get("/api/timetable/sessions").json()
+    selected = next(s for s in sessions if s["class_id"] == course["id"])
+    pending = next(s for s in sessions if s["class_id"] == other["id"])
+
+    # Two classes in the same slot are valid until assigned the same lecturer.
+    moved = client.put(f"/api/timetable/sessions/{pending['id']}", headers=headers, json={
+        **pending, "start_time": selected["start_time"], "end_time": selected["end_time"],
+    })
+    assert moved.status_code == 200
+    update = client.put(f"/api/classes/{other['id']}", headers=headers,
+                        json={**other, "lecturer": course["lecturer"]})
+    assert update.status_code == 409
+    assert client.get(f"/api/classes/{other['id']}").json()["lecturer"] == other["lecturer"]
+
+    # Simulate an existing timetable saved before lecturer changes were validated.
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        db.get(CourseClass, other["id"]).lecturer = course["lecturer"]
+        db.commit()
+
+    room_id = client.get("/api/rooms").json()[0]["id"]
+    validation = client.post("/api/allocation/validate", headers=headers,
+                             json={"session_id": selected["id"], "room_id": room_id})
+    assert validation.status_code == 200
+    assert "LECTURER_TIME_CONFLICT" in {v["code"] for v in validation.json()["violations"]}
+    for apply in (False, True):
+        run = client.post("/api/allocation/run", headers=headers,
+                          json={"session_ids": [selected["id"]], "only_unassigned": True, "apply": apply})
+        assert run.status_code == 200
+        result = run.json()
+        assert not result["applied"] and not result["assigned"]
+        assert result["unassigned"][0]["reasons"][0]["code"] == "LECTURER_TIME_CONFLICT"
+    assert client.get(f"/api/timetable/sessions/{selected['id']}").json()["room_id"] is None

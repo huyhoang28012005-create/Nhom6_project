@@ -43,6 +43,8 @@ Khi khởi chạy Backend lần đầu (`AUTO_SEED=true`), hệ thống tự đ�
 ## ✨ TÍNH NĂNG CỐT LÕI & QUY TẮC NGHIỆP VỤ
 
 * **Auto Allocation Engine (`POST /api/allocation/run`):** Giải thuật **Greedy Best-fit** sắp xếp lớp theo độ khó giảm dần (nhiều thiết bị đặc thù → sĩ số đông) và chọn phòng nhỏ nhất thỏa mãn đồng thời sức chứa, loại phòng, thiết bị, không trùng ca phòng và không trùng lịch giảng viên. Hỗ trợ cả chế độ **Xem trước (`apply=false`)** và **Áp dụng lưu DB (`apply=true`)**.
+* **Xếp phòng theo nhóm buổi:** Trong mục **Xếp phòng & Lưới Thời khóa biểu**, bật **Chỉ xếp các buổi được chọn**, đánh dấu các buổi chờ rồi chọn **Xem trước Best-fit** hoặc **Tự động xếp phòng**. Nếu một buổi đã được cán bộ khác gán phòng, hệ thống yêu cầu chọn lại thay vì ghi đè.
+* **Xuất thời khóa biểu (OFF-08):** Trong mục **Xuất Excel**, chọn ngày học, tòa nhà hoặc kết hợp cả hai để tải Excel/CSV. Mặc định xuất toàn bộ lịch.
 * **BR-01 — Chống trùng phòng tuyệt đối:** Mọi thao tác gán/đổi phòng thủ công hoặc duyệt đơn đều đi qua hàm `validate_assignment` dùng chung; chặn cứng lỗi `409 Conflict` kèm tên lớp đang chiếm phòng.
 * **BR-02 — Kiểm soát sức chứa & Cảnh báo quá tải:** Tự động xếp phòng luôn đảm bảo `Sức chứa >= Sĩ số`; khi điều chỉnh thủ công vào phòng nhỏ hơn sĩ số, hệ thống bật hộp thoại cảnh báo vàng nêu rõ số ghế thiếu trước khi cho phép xác nhận.
 * **BR-03 — Chính sách Khóa thời hạn (`First` & `Final Closure Date`):** Quá `First Closure Date` tự động khóa nạp file Excel và xếp tự động; quá `Final Closure Date` chuyển sang chế độ `Read-only` khóa đổi phòng và đơn xin đổi phòng.
@@ -52,6 +54,8 @@ Khi khởi chạy Backend lần đầu (`AUTO_SEED=true`), hệ thống tự đ�
 ---
 
 ## 🚀 HƯỚNG DẪN CÀI ĐẶT & CHẠY LOCAL
+
+Dùng Python 3.10+ và Node.js 22.12+ (hoặc Node.js 24). Mở hai terminal tại thư mục gốc dự án; giữ backend chạy trong terminal thứ nhất.
 
 ### Bước 1: Thiết lập & Chạy Backend (FastAPI)
 ```bash
@@ -72,19 +76,28 @@ uvicorn main:app --reload --port 8000
 ### Bước 2: Thiết lập & Chạy Frontend (React + Vite)
 ```bash
 cd frontend
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
 * Giao diện Web chạy tại: `http://localhost:8443` (cấu hình chuẩn tương thích Figma Make; hoặc chạy `npx vite --port 5173` cho cổng `5173`).
 
-### Bước 3: Chạy Bộ Kiểm thử Tự động (Unit + API Integration Tests)
+Khi chạy local hoặc trong Codespaces, để trống `VITE_API_URL` để Vite chuyển tiếp yêu cầu API tới backend ở cổng 8000. Trong Codespaces, Vite mặc định dùng cổng **5173**. Trong tab **Ports**, chọn dòng **5173 → Open in Browser** khi đã đăng nhập tài khoản GitHub sở hữu Codespace. Cổng 8443 vẫn là mặc định khi chạy local ngoài Codespaces. Nếu backend nằm ở máy khác, đặt `VITE_API_URL` thành URL backend mà trình duyệt truy cập được.
+
+### Bước 3: Kiểm tra trước khi gửi thay đổi
+
+Chạy trong terminal mới từ thư mục gốc (backend dùng môi trường ảo đã cài ở bước 1):
 ```bash
 cd backend
-pytest -v
+python -m pytest -v
+cd ../frontend
+npm run typecheck
+npm run build
 ```
 
 ---
+
+[GitHub Actions](.github/workflows/checks.yml) chạy các kiểm tra trên khi push hoặc mở pull request.
 
 ## ☁️ HƯỚNG DẪN TRIỂN KHAI WEB ONLINE (RENDER + VERCEL)
 

@@ -4,7 +4,7 @@ Phụ trách: Phan Quang Hoàng · Mã nguồn: `backend/allocation/`
 
 ## 1. Đối tượng
 - **Buổi học cần xếp** = một dòng `timetable_sessions` chưa có `room_id`, kèm thông tin lớp (`course_classes`).
-- **Booking cố định** = các buổi đã có phòng; engine không thay đổi chúng.
+- **Booking cố định** = các buổi ngoài nhóm đang xếp. Buổi đã có phòng giữ cả phòng và lịch giảng viên; buổi chưa có phòng chỉ giữ lịch giảng viên.
 
 ## 2. Ràng buộc cứng (hàm duy nhất `validate_assignment`)
 | Mã | Quy tắc |
@@ -38,6 +38,5 @@ Giới hạn: tham lam nên không đảm bảo tối ưu toàn cục; có thể
 - `POST /api/allocation/validate` body `{ "session_id", "room_id" }` → `{ valid, violations[] }`.
 
 ## 6. Việc cần phối hợp
-- **Giang (DB):** `course_classes` chưa có cột giảng viên. Thêm `lecturer` (String) thì ràng buộc giảng viên tự bật, không cần sửa engine.
 - **Đặng (API):** các endpoint tạo/sửa/import buổi học trong `main.py` đang lặp lại logic kiểm tra 3 lần; nên thay bằng `validate_assignment`.
 - **Hải (QA):** chạy `cd backend && pytest`; thêm dữ liệu thực nghiệm để tối ưu.

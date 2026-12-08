@@ -468,6 +468,16 @@ def update_class(
     if course_class is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy lớp học phần")
 
+    if (course_class.lecturer or "").strip().casefold() != (class_data.lecturer or "").strip().casefold():
+        course_class.lecturer = class_data.lecturer
+        for session in db.query(TimetableSession).filter_by(class_id=class_id):
+            conflict = _find_lecturer_schedule_conflict(
+                db, course_class, session.weekday, session.start_time, session.end_time, session.id
+            )
+            if conflict:
+                db.rollback()
+                raise HTTPException(status_code=409, detail=conflict)
+
     for field, value in class_data.model_dump().items():
         setattr(course_class, field, value)
 
@@ -986,6 +996,7 @@ async def import_timetable_excel(
 def export_timetable_excel(
     fmt: str = Query(default="xlsx", pattern="^(xlsx|csv)$"),
     building: Optional[str] = Query(default=None),
+    weekday: Optional[int] = Query(default=None, ge=1, le=7),
     db: Session = Depends(get_db),
     _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
@@ -996,6 +1007,9 @@ def export_timetable_excel(
     )
     if building and building != "Tất cả":
         q = q.filter(Room.building.ilike(f"%{building.strip()}%"))
+
+    if weekday is not None:
+        q = q.filter(TimetableSession.weekday == weekday)
 
     sessions = q.order_by(TimetableSession.weekday, TimetableSession.start_time).all()
 

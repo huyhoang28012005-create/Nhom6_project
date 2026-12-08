@@ -44,6 +44,7 @@ class RunRequest(BaseModel):
         default=None,
         description="Chỉ xếp các buổi này. Bỏ trống = tất cả buổi chưa có phòng.",
     )
+    only_unassigned: bool = Field(default=False, description="Không xếp lại buổi đã có phòng.")
     apply: bool = Field(
         default=False,
         description="false = chỉ xem trước (không ghi DB); true = lưu kết quả xếp được vào DB.",
@@ -138,11 +139,13 @@ def run_allocation(
                 detail=f"Không tìm thấy buổi học: {sorted(missing)}",
             )
         targets = [(s, c) for s, c in rows if s.id in wanted]
+        if body.only_unassigned and any(s.room_id is not None for s, _ in targets):
+            raise HTTPException(status_code=409, detail="Có buổi đã được xếp phòng. Vui lòng chọn lại.")
     else:
         targets = [(s, c) for s, c in rows if s.room_id is None]
 
     target_ids = {s.id for s, _ in targets}
-    existing = [_booking_dto(s, c) for s, c in rows if s.room_id is not None and s.id not in target_ids]
+    existing = [_booking_dto(s, c) for s, c in rows if s.id not in target_ids]
 
     rooms = [_room_dto(r) for r in db.query(Room).all()]
     requests = [_request_dto(s, c) for s, c in targets]
@@ -153,7 +156,16 @@ def run_allocation(
     if body.apply and result.assigned:
         by_id = {s.id: s for s, _ in targets}
         for p in result.assigned:
-            by_id[p.session_id].room_id = p.room_id
+            if body.only_unassigned:
+                updated = db.query(TimetableSession).filter(
+                    TimetableSession.id == p.session_id,
+                    TimetableSession.room_id.is_(None),
+                ).update({TimetableSession.room_id: p.room_id})
+                if not updated:
+                    db.rollback()
+                    raise HTTPException(status_code=409, detail="Lịch vừa thay đổi. Vui lòng chọn lại.")
+            else:
+                by_id[p.session_id].room_id = p.room_id
 
         write_audit_log(
             db,
@@ -202,7 +214,7 @@ def validate_manual_assignment(
     rows = (
         db.query(TimetableSession, CourseClass)
         .join(CourseClass, CourseClass.id == TimetableSession.class_id)
-        .filter(TimetableSession.room_id.isnot(None))
+        .filter(TimetableSession.weekday == session.weekday)
         .all()
     )
     bookings = [_booking_dto(s, c) for s, c in rows]

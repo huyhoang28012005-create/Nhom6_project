@@ -40,7 +40,7 @@ from auth import (
     write_audit_log,
 )
 from database import get_db
-from excel_service import DEFAULT_SHIFT_TIMES
+from excel_service import DEFAULT_SHIFT_TIMES, parse_shift
 from models import (
     AuditLog,
     CourseClass,
@@ -206,9 +206,14 @@ def lookup_available_rooms(
     only_free: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
-    if start_time and end_time:
-        q_start = time.fromisoformat(start_time)
-        q_end = time.fromisoformat(end_time)
+    if start_time is not None or end_time is not None:
+        try:
+            q_start = time.fromisoformat(start_time or "")
+            q_end = time.fromisoformat(end_time or "")
+            if q_start.tzinfo or q_end.tzinfo or q_end <= q_start:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Cần đủ giờ bắt đầu và kết thúc hợp lệ trong cùng ngày")
     elif shift and shift in DEFAULT_SHIFT_TIMES:
         s_str, e_str = DEFAULT_SHIFT_TIMES[shift]
         q_start = time.fromisoformat(s_str)
@@ -243,13 +248,10 @@ def lookup_available_rooms(
             continue
 
         r_sessions = [(s, c) for s, c in day_sessions if s.room_id == r.id]
-        busy_shifts = sorted(
-            {
-                sh
-                for s, _ in r_sessions
-                if (sh := infer_shift_number(s.start_time, s.end_time)) is not None
-            }
-        )
+        busy_shifts = [
+            number for number, _, _, start, end in STANDARD_SHIFTS
+            if any(times_overlap(start, end, s.start_time, s.end_time) for s, _ in r_sessions)
+        ]
         occupying = next(
             (
                 c.class_code
@@ -771,7 +773,11 @@ def review_change_request(
     req = db.query(RoomChangeRequest).filter(RoomChangeRequest.id == req_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy đơn xin đổi phòng")
-    if req.status != "PENDING":
+    # Claim the decision in this transaction; failed validation rolls it back.
+    claimed = db.query(RoomChangeRequest).filter_by(id=req_id, status="PENDING").update(
+        {RoomChangeRequest.status: "APPROVED" if body.action == "APPROVE" else "REJECTED"}
+    )
+    if not claimed:
         raise HTTPException(status_code=409, detail="Đơn này đã được xử lý trước đó")
 
     session = db.query(TimetableSession).filter(TimetableSession.id == req.session_id).first()
@@ -782,7 +788,6 @@ def review_change_request(
     if body.action == "REJECT":
         if not body.reject_reason or not body.reject_reason.strip():
             raise HTTPException(status_code=422, detail="Bắt buộc nhập lý do từ chối đơn (OFF-07)")
-        req.status = "REJECTED"
         req.reject_reason = body.reject_reason.strip()
         req.reviewed_by = officer.full_name
         req.reviewed_at = datetime.now(timezone.utc)
@@ -817,7 +822,7 @@ def review_change_request(
     all_booked = (
         db.query(TimetableSession, CourseClass)
         .join(CourseClass, CourseClass.id == TimetableSession.class_id)
-        .filter(TimetableSession.room_id.isnot(None))
+        .filter(TimetableSession.weekday == session.weekday)
         .all()
     )
     bookings = [
@@ -855,8 +860,11 @@ def review_change_request(
             raise HTTPException(status_code=409, detail=cap_v[0].message)
 
     old_code = old_room.room_code if old_room else "Chưa gán"
-    session.room_id = new_room.id
-    req.status = "APPROVED"
+    moved = db.query(TimetableSession).filter_by(id=session.id, room_id=req.old_room_id).update(
+        {TimetableSession.room_id: new_room.id}
+    )
+    if not moved:
+        raise HTTPException(status_code=409, detail="Phòng hiện tại đã thay đổi từ khi gửi đơn. Vui lòng kiểm tra lại.")
     req.reviewed_by = officer.full_name
     req.reviewed_at = datetime.now(timezone.utc)
 
@@ -944,6 +952,35 @@ def list_bookings(
     ]
 
 
+def check_booking_slot(db: Session, room_id: int, use_date: str, shift_label: str, exclude_id: int | None = None):
+    try:
+        day = date.fromisoformat(use_date)
+        start, end = map(time.fromisoformat, parse_shift(shift_label))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Ngày sử dụng hoặc ca học không hợp lệ")
+    if day.isoformat() != use_date or day < date.today():
+        raise HTTPException(status_code=422, detail="Ngày sử dụng phải có dạng YYYY-MM-DD và không ở quá khứ")
+
+    occupied = db.query(TimetableSession.id).filter(
+        TimetableSession.room_id == room_id, TimetableSession.weekday == day.isoweekday(),
+        TimetableSession.start_time < end, TimetableSession.end_time > start,
+    ).first()
+    if occupied:
+        raise HTTPException(status_code=409, detail="Phòng đã có lịch học trong khung giờ này")
+
+    reservations = db.query(RoomBooking).filter(
+        RoomBooking.room_id == room_id, RoomBooking.use_date == use_date,
+        RoomBooking.status.in_(["PENDING", "APPROVED"]), RoomBooking.id != exclude_id,
+    )
+    for reservation in reservations:
+        try:
+            other_start, other_end = map(time.fromisoformat, parse_shift(reservation.shift_label))
+        except ValueError:
+            raise HTTPException(status_code=409, detail="Phòng có lượt đặt cùng ngày chưa xác định được giờ")
+        if times_overlap(start, end, other_start, other_end):
+            raise HTTPException(status_code=409, detail="Phòng đã có lượt đặt trùng giờ")
+
+
 @ops_router.post("/bookings", status_code=status.HTTP_201_CREATED, summary="Gửi yêu cầu đặt/mượn phòng")
 def create_booking(
     body: RoomBookingCreate,
@@ -960,18 +997,9 @@ def create_booking(
             detail=f"Số người ({body.attendee_count}) vượt quá sức chứa phòng {room.room_code} ({room.capacity})",
         )
 
-    conflict = (
-        db.query(RoomBooking)
-        .filter(
-            RoomBooking.room_id == room.id,
-            RoomBooking.use_date == body.use_date,
-            RoomBooking.shift_label == body.shift_label,
-            RoomBooking.status.in_(["PENDING", "APPROVED"]),
-        )
-        .first()
-    )
-    if conflict:
-        raise HTTPException(status_code=409, detail="Phòng này đã có người đặt trong cùng ngày và ca")
+    # Serialize slot checks for this room, including on SQLite without FOR UPDATE.
+    db.query(Room).filter_by(id=room.id).update({Room.capacity: Room.capacity})
+    check_booking_slot(db, room.id, body.use_date, body.shift_label)
 
     booking = RoomBooking(
         room_id=room.id,
@@ -989,6 +1017,16 @@ def create_booking(
     return {"message": "Đã gửi yêu cầu đặt phòng, chờ duyệt", "id": booking.id}
 
 
+def finish_pending_booking(db: Session, booking_id: int, new_status: str) -> None:
+    # Compare and update in one statement: only the winning request may notify or log.
+    updated = db.query(RoomBooking).filter(
+        RoomBooking.id == booking_id,
+        RoomBooking.status == "PENDING",
+    ).update({RoomBooking.status: new_status}, synchronize_session="fetch")
+    if not updated:
+        raise HTTPException(status_code=409, detail="Yêu cầu không còn ở trạng thái chờ duyệt")
+
+
 @ops_router.post("/bookings/{booking_id}/cancel", summary="Hủy yêu cầu đặt phòng")
 def cancel_booking(
     booking_id: int,
@@ -1000,7 +1038,9 @@ def cancel_booking(
         raise HTTPException(status_code=404, detail="Không tìm thấy lượt đặt phòng")
     if current_user.role not in (ROLE_ADMIN, ROLE_OFFICER) and booking.requester_username != current_user.username:
         raise HTTPException(status_code=403, detail="Bạn không có quyền hủy lượt đặt phòng này")
-    booking.status = "CANCELLED"
+    finish_pending_booking(db, booking.id, "CANCELLED")
+    write_audit_log(db, current_user, action="CANCEL_BOOKING", target=f"Booking #{booking.id}",
+                    old_value="PENDING", new_value="CANCELLED")
     db.commit()
     return {"message": "Đã hủy đặt phòng thành công"}
 
@@ -1016,7 +1056,13 @@ def review_booking(
     if not booking:
         raise HTTPException(status_code=404, detail="Không tìm thấy lượt đặt phòng")
     room = db.query(Room).filter(Room.id == booking.room_id).first()
-    booking.status = "APPROVED" if body.action == "APPROVE" else "REJECTED"
+    if body.action == "APPROVE":
+        check_final_closure(db)
+    finish_pending_booking(db, booking.id, "APPROVED" if body.action == "APPROVE" else "REJECTED")
+    if body.action == "APPROVE":
+        check_booking_slot(db, booking.room_id, booking.use_date, booking.shift_label, booking.id)
+        if booking.attendee_count > room.capacity:
+            raise HTTPException(status_code=409, detail="Số người vượt quá sức chứa hiện tại của phòng")
     db.add(
         Notification(
             target_username=booking.requester_username,

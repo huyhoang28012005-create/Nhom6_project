@@ -63,14 +63,15 @@ def check_lecturer(
     ignore_session_id: int | None = None,
 ) -> list[Violation]:
     """Giảng viên không được dạy hai buổi trùng giờ (độc lập với phòng)."""
-    if not req.lecturer:
+    lecturer = (req.lecturer or "").strip().casefold()
+    if not lecturer:
         return []
     for b in bookings:
         if b.session_id == ignore_session_id or b.session_id == req.session_id:
             continue
         if (
             b.lecturer
-            and b.lecturer.casefold() == req.lecturer.casefold()
+            and b.lecturer.strip().casefold() == lecturer
             and b.weekday == req.weekday
             and times_overlap(req.start_time, req.end_time, b.start_time, b.end_time)
         ):
@@ -115,7 +116,7 @@ def validate_assignment(
 ) -> list[Violation]:
     """Hàm validate duy nhất. Trả về danh sách vi phạm; rỗng nghĩa là hợp lệ.
 
-    - `bookings`: các buổi học đã có phòng (DB + đã xếp trong lượt chạy).
+    - `bookings`: các buổi học cần đối chiếu, kể cả buổi chưa có phòng nhưng đã có giảng viên.
     - `ignore_session_id`: dùng khi ĐỔI PHÒNG để buổi đang sửa không tự xung đột với chính nó.
     """
     bookings = list(bookings)

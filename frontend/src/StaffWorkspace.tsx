@@ -409,39 +409,46 @@ function AssignTab({
 }) {
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [allocating, setAllocating] = useState(false);
-  const [allocReport, setAllocReport] = useState<AllocationRunResponse | null>(null);
+  const [allocReport, setAllocReport] = useState<(AllocationRunResponse & { preview: boolean }) | null>(null);
   const [editing, setEditing] = useState<EnrichedSession | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
   const [onlyFreeFilter, setOnlyFreeFilter] = useState<boolean>(true);
   const [savingManual, setSavingManual] = useState(false);
   const [overloadConfirm, setOverloadConfirm] = useState<{ room: RoomItem; diff: number } | null>(null);
 
-  const unassignedCount = sessions.filter((s) => !s.room_id).length;
+  // null means all pending sessions; an empty selection must never mean "all".
+  const [selection, setSelection] = useState<number[] | null>(null);
+  const pending = sessions.filter((s) => !s.room_id);
+  const unassignedCount = pending.length;
+  const targetIds = selection === null ? null : pending.filter((s) => selection.includes(s.id)).map((s) => s.id);
+  const targetCount = targetIds?.length ?? unassignedCount;
   const firstClosed = settings?.is_past_first_closure ?? false;
   const finalClosed = settings?.is_past_final_closure ?? false;
 
   const runEngine = async (applyToDb: boolean) => {
     if (!online) {
-      flash("g", `[Preview Figma] Thuật toán Best-fit đã xếp thử ${unassignedCount} buổi học`);
+      flash("g", `[Preview Figma] Thuật toán Best-fit đã xếp thử ${targetCount} buổi học`);
       return;
     }
     setAllocating(true);
     try {
       const res = await apiFetch<AllocationRunResponse>("/api/allocation/run", {
         method: "POST",
-        body: JSON.stringify({ session_ids: null, apply: applyToDb }),
+        body: JSON.stringify({ session_ids: targetIds, only_unassigned: true, apply: applyToDb }),
       });
-      setAllocReport(res);
+      setAllocReport({ ...res, preview: !applyToDb });
       if (applyToDb) {
         await onReload();
         flash(
-          res.summary.unassigned > 0 ? "a" : "g",
-          `Đã tự động gán phòng thành công cho ${res.summary.assigned}/${res.summary.total} buổi học!`,
+          res.summary.assigned < res.summary.total ? "a" : "g",
+          res.applied ? `Đã gán phòng cho ${res.summary.assigned}/${res.summary.total} buổi học.` : "Không có buổi nào được gán phòng.",
         );
       } else {
         flash("g", `Xem trước Best-fit: Có thể xếp ${res.summary.assigned}/${res.summary.total} buổi chờ xếp phòng.`);
       }
     } catch (err) {
+      setAllocReport(null);
+      if (err instanceof ApiError && err.status === 409) await onReload();
       flash("r", err instanceof Error ? err.message : "Lỗi chạy thuật toán xếp phòng");
     } finally {
       setAllocating(false);
@@ -528,27 +535,51 @@ function AssignTab({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Btn v="s" disabled={allocating || firstClosed} loading={allocating} onClick={() => runEngine(false)}>
+          <Btn v="s" disabled={allocating || !targetCount} loading={allocating} onClick={() => runEngine(false)}>
             Xem trước Best-fit
           </Btn>
           <Btn
-            disabled={allocating || firstClosed}
+            disabled={allocating || firstClosed || !targetCount}
             loading={allocating}
             onClick={() => runEngine(true)}
             className="!bg-amber !text-ink hover:!bg-amber/90"
           >
             <I n="bolt" s={18} />
-            Tự động xếp phòng ({unassignedCount} buổi)
+            Tự động xếp phòng ({targetCount} buổi)
           </Btn>
         </div>
       </div>
+
+      <fieldset disabled={allocating} className="space-y-2 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={selection !== null} onChange={(event) => {
+            setSelection(event.target.checked ? [] : null);
+            setAllocReport(null);
+          }} />
+          Chỉ xếp các buổi được chọn
+        </label>
+        {selection !== null && (
+          <div className="flex max-h-48 flex-wrap gap-2 overflow-y-auto">
+            {pending.map((s) => (
+              <label key={s.id} className="flex items-center gap-2 rounded-lg bg-white px-3 py-2">
+                <input type="checkbox" checked={selection.includes(s.id)} onChange={(event) => {
+                  setSelection(event.target.checked ? [...selection, s.id] : selection.filter((id) => id !== s.id));
+                  setAllocReport(null);
+                }} />
+                {s.class_code} · {s.weekday_label} · {s.time_range}
+              </label>
+            ))}
+            {!pending.length && <p>Không có buổi chờ xếp phòng.</p>}
+          </div>
+        )}
+      </fieldset>
 
       {/* Báo cáo kết quả chạy Auto Allocation Engine (OFF-02) */}
       {allocReport && (
         <Card className="border-2 border-brand/30 bg-blue-50/40 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-bold text-navy">
-              {allocReport.applied ? "✅ Đã áp dụng kết quả Tự động xếp phòng" : "🔍 Kết quả Xem trước (Chưa lưu DB)"}
+              {allocReport.applied ? "✅ Đã áp dụng kết quả Tự động xếp phòng" : allocReport.preview ? "🔍 Kết quả Xem trước (Chưa lưu DB)" : "Không có thay đổi phòng học"}
             </h2>
             <div className="flex flex-wrap gap-2">
               <Chip t="g">Xếp thành công: {allocReport.summary.assigned}/{allocReport.summary.total}</Chip>
@@ -570,10 +601,10 @@ function AssignTab({
             </div>
           )}
 
-          {allocReport.unassigned.length > 0 && (
+          {(allocReport.unassigned.length > 0 || allocReport.invalid.length > 0) && (
             <div className="rounded-xl bg-red-50 p-3 text-xs text-red-800 space-y-1">
               <b>Danh sách lớp chưa xếp được phòng & nguyên nhân:</b>
-              {allocReport.unassigned.map((u) => (
+              {[...allocReport.unassigned, ...allocReport.invalid].map((u) => (
                 <p key={u.session_id}>
                   • <b>{u.class_code}</b>: {u.reasons.map((r) => r.message).join("; ")}
                 </p>
@@ -847,11 +878,16 @@ function ApproveTab({
 
   const handleReview = async (item: ChangeRequestItem, action: "APPROVE" | "REJECT", reason?: string) => {
     if (!online) return;
+    const shortage = item.student_count - item.requested_room_capacity;
+    const needsOverride = action === "APPROVE" && shortage > 0;
+    if (needsOverride && !window.confirm(
+      `Phòng ${item.requested_room_code} thiếu ${shortage} ghế cho lớp ${item.class_code}. Vẫn duyệt đổi phòng?`
+    )) return;
     setBusyId(item.id);
     try {
       await apiFetch(`/api/change-requests/${item.id}/review`, {
         method: "POST",
-        body: JSON.stringify({ action, reject_reason: reason, allow_overload: true }),
+        body: JSON.stringify({ action, reject_reason: reason, allow_overload: needsOverride }),
       });
       await loadData();
       await onReload();
@@ -859,14 +895,18 @@ function ApproveTab({
       setRejectReason("");
       flash("g", action === "APPROVE" ? `Đã duyệt đổi sang phòng ${item.requested_room_code}` : "Đã từ chối đơn đổi phòng");
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await loadData();
       flash("r", err instanceof Error ? err.message : "Xử lý đơn thất bại");
     } finally {
       setBusyId(null);
     }
   };
 
+  const [reviewingBooking, setReviewingBooking] = useState(false);
+
   const handleBookingReview = async (b: BookingItem, action: "APPROVE" | "REJECT") => {
     if (!online) return;
+    setReviewingBooking(true);
     try {
       await apiFetch(`/api/bookings/${b.id}/review`, {
         method: "POST",
@@ -875,7 +915,10 @@ function ApproveTab({
       await loadData();
       flash("g", action === "APPROVE" ? "Đã duyệt yêu cầu mượn phòng" : "Đã từ chối mượn phòng");
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) await loadData();
       flash("r", err instanceof Error ? err.message : "Lỗi xử lý");
+    } finally {
+      setReviewingBooking(false);
     }
   };
 
@@ -992,10 +1035,10 @@ function ApproveTab({
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <Btn className="!h-8 !bg-green-600 !px-3 !text-xs" onClick={() => handleBookingReview(b, "APPROVE")}>
+                  <Btn className="!h-8 !bg-green-600 !px-3 !text-xs" disabled={reviewingBooking} onClick={() => handleBookingReview(b, "APPROVE")}>
                     Duyệt mượn
                   </Btn>
-                  <Btn v="s" className="!h-8 !px-3 !text-xs !text-red-600" onClick={() => handleBookingReview(b, "REJECT")}>
+                  <Btn v="s" className="!h-8 !px-3 !text-xs !text-red-600" disabled={reviewingBooking} onClick={() => handleBookingReview(b, "REJECT")}>
                     Từ chối
                   </Btn>
                 </div>
@@ -1334,6 +1377,7 @@ function ExportTab({
   flash: (t: "r" | "a" | "g", m: string) => void;
 }) {
   const [fmt, setFmt] = useState<"xlsx" | "csv">("xlsx");
+  const [weekday, setWeekday] = useState("");
   const [building, setBuilding] = useState("Tất cả");
   const [busy, setBusy] = useState(false);
 
@@ -1347,6 +1391,7 @@ function ExportTab({
     setBusy(true);
     try {
       const q = new URLSearchParams({ fmt });
+      if (weekday) q.set("weekday", weekday);
       if (building !== "Tất cả") q.set("building", building);
       await downloadFromApi(`/api/timetable/export?${q.toString()}`, `CAMS_timetable_export.${fmt}`);
       flash("g", `Đã xuất và tải xuống CAMS_timetable_export.${fmt}`);
@@ -1361,10 +1406,13 @@ function ExportTab({
     <div className="space-y-5">
       <h1 className="text-[28px] font-bold">Xuất Bảng Xếp phòng hoàn chỉnh (OFF-08)</h1>
       <Card className="grid gap-4 md:grid-cols-3">
-        <Field label="Học kỳ">
-          <select className={inp}>
-            <option>Học kỳ 1 · 2026–2027</option>
-            <option>Học kỳ 2 · 2025–2026</option>
+        <Field label="Ngày học">
+          <select className={inp} value={weekday} onChange={(e) => setWeekday(e.target.value)}>
+            <option value="">Tất cả các ngày</option>
+            {WEEKDAYS.map((day) => (
+              <option key={day.v} value={day.v}>{day.l}</option>
+            ))}
+            <option value="7">Chủ nhật</option>
           </select>
         </Field>
         <Field label="Lọc theo Tòa nhà">

@@ -64,7 +64,7 @@ class SessionRequest:
 
 @dataclass(frozen=True)
 class Booking:
-    """Một buổi học ĐÃ có phòng (nguồn: DB hoặc kết quả đã xếp trong lượt chạy này)."""
+    """Buổi học giữ lịch giảng viên; room_id khác None nếu phòng cũng đã được giữ."""
 
     session_id: int
     room_id: int | None

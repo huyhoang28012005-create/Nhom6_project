@@ -218,7 +218,7 @@ export interface StatsOverview {
 
 function resolveApiRoot(): string {
   const env = import.meta.env as Record<string, string | undefined>;
-  const raw = env.VITE_API_URL || env.VITE_API_BASE_URL || "http://localhost:8000";
+  const raw = env.VITE_API_URL || env.VITE_API_BASE_URL || (import.meta.env.DEV ? "" : "http://localhost:8000");
   return raw.replace(/\/api\/?$/, "").replace(/\/+$/, "");
 }
 
