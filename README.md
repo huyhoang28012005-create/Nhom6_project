@@ -3,7 +3,7 @@
 > **Hệ thống Quản lý và Xếp phòng học Tự động theo Thời khóa biểu**  
 > **Học phần:** Đảm bảo Chất lượng Phần mềm theo hướng Scrum  
 > **Đơn vị thực hiện:** Nhóm 6  
-> **Website Demo Online:** `https://cams-nhom6.vercel.app`
+> **Website Demo Online:** `https://frontend-sigma-indol-43.vercel.app`
 
 [![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Backend-Python%203.10+-blue.svg)](https://www.python.org/)

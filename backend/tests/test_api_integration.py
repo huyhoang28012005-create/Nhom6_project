@@ -115,6 +115,56 @@ def test_delete_room_with_schedule_returns_409_not_500(client: TestClient):
     assert res.status_code == 409
 
 
+def test_create_class_with_session_is_atomic_and_rejects_duplicate(client: TestClient):
+    headers = auth_header(client, "officer01")
+    classes = client.get("/api/classes").json()
+    sessions = client.get("/api/timetable/sessions").json()
+    class_by_id = {course["id"]: course for course in classes}
+    existing = next(
+        (session, class_by_id[session["class_id"]])
+        for session in sessions
+        if class_by_id[session["class_id"]]["lecturer"]
+    )
+    existing_session, existing_class = existing
+
+    conflict_payload = {
+        "class_code": "ATOMIC-CONFLICT",
+        "course_name": "Lớp xung đột",
+        "lecturer": existing_class["lecturer"],
+        "student_count": 30,
+        "required_room_type": "classroom",
+        "required_equipment": None,
+        "weekday": existing_session["weekday"],
+        "start_time": existing_session["start_time"],
+        "end_time": existing_session["end_time"],
+    }
+    conflict = client.post("/api/classes/with-session", json=conflict_payload, headers=headers)
+    assert conflict.status_code == 409
+    assert all(c["class_code"] != conflict_payload["class_code"] for c in client.get("/api/classes").json())
+
+    payload = {
+        **conflict_payload,
+        "class_code": "ATOMIC-OK",
+        "lecturer": None,
+        "weekday": 7,
+        "start_time": "07:00:00",
+        "end_time": "09:30:00",
+    }
+    created = client.post("/api/classes/with-session", json=payload, headers=headers)
+    assert created.status_code == 201, created.text
+    course_class = created.json()
+
+    duplicate = client.post("/api/classes/with-session", json=payload, headers=headers)
+    assert duplicate.status_code == 409
+
+    persisted_sessions = [
+        session for session in client.get("/api/timetable/sessions").json()
+        if session["class_id"] == course_class["id"]
+    ]
+    assert len(persisted_sessions) == 1
+    assert persisted_sessions[0]["room_id"] is None
+
+
 def test_end_to_end_import_allocate_export_and_stats(client: TestClient):
     off_h = auth_header(client, "officer01")
 

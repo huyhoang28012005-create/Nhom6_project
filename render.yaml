@@ -14,4 +14,4 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: CORS_ORIGINS
-        value: https://cams-nhom6.vercel.app
+        value: https://frontend-sigma-indol-43.vercel.app

@@ -57,6 +57,18 @@ class CourseClassResponse(CourseClassCreate):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CourseClassWithSessionCreate(CourseClassCreate):
+    weekday: int = Field(ge=1, le=7)
+    start_time: time
+    end_time: time
+
+    @model_validator(mode="after")
+    def validate_time_range(self):
+        if self.end_time <= self.start_time:
+            raise ValueError("Giờ kết thúc phải sau giờ bắt đầu")
+        return self
+
+
 # =========================
 # SCHEMAS BUỔI HỌC
 # =========================

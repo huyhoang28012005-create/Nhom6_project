@@ -52,6 +52,7 @@ from ops_router import (
 from schemas import (
     CourseClassCreate,
     CourseClassResponse,
+    CourseClassWithSessionCreate,
     RoomCreate,
     RoomResponse,
     TimetableSessionCreate,
@@ -93,7 +94,7 @@ app = FastAPI(
 # Cấu hình CORS hỗ trợ cả Local (Vite 5173 / Figma Make 8443) và Production (Vercel / Render)
 raw_origins = os.getenv(
     "CORS_ORIGINS",
-    "http://localhost:5173,http://localhost:8443,http://localhost:3000,https://cams-nhom6.vercel.app",
+    "http://localhost:5173,http://localhost:8443,http://localhost:3000,https://frontend-sigma-indol-43.vercel.app",
 )
 cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
 
@@ -447,6 +448,69 @@ def create_class(
         )
         db.commit()
         db.refresh(course_class)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Mã lớp học phần đã tồn tại hoặc dữ liệu vi phạm ràng buộc",
+        )
+
+    return course_class
+
+
+@app.post(
+    "/api/classes/with-session",
+    response_model=CourseClassResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_class_with_session(
+    body: CourseClassWithSessionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    check_final_closure(db)
+
+    class_data = body.model_dump(exclude={"weekday", "start_time", "end_time"})
+    course_class = CourseClass(**class_data)
+    db.add(course_class)
+
+    try:
+        db.flush()
+        _validate_session_placement(
+            db=db,
+            course_class=course_class,
+            weekday=body.weekday,
+            start_time=body.start_time,
+            end_time=body.end_time,
+            room_id=None,
+        )
+        session = TimetableSession(
+            class_id=course_class.id,
+            weekday=body.weekday,
+            start_time=body.start_time,
+            end_time=body.end_time,
+            room_id=None,
+        )
+        db.add(session)
+        write_audit_log(
+            db,
+            current_user,
+            action="CREATE_CLASS",
+            target=course_class.class_code,
+            new_value=f"{course_class.course_name} ({course_class.student_count} SV)",
+        )
+        write_audit_log(
+            db,
+            current_user,
+            action="CREATE_SESSION",
+            target=f"{course_class.class_code} ({WEEKDAY_LABELS.get(body.weekday, '')})",
+            new_value="Chờ xếp phòng",
+        )
+        db.commit()
+        db.refresh(course_class)
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError:
         db.rollback()
         raise HTTPException(

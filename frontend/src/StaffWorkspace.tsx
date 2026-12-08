@@ -1110,6 +1110,7 @@ function CatalogTab({
   const [cEq, setCEq] = useState("Máy chiếu");
   const [cWd, setCWd] = useState("2");
   const [cShift, setCShift] = useState("1");
+  const [savingClass, setSavingClass] = useState(false);
 
   const loadClasses = async () => {
     if (!online) return;
@@ -1160,12 +1161,15 @@ function CatalogTab({
   };
 
   const addClassAndSession = async () => {
+    if (savingClass) return;
     if (!cCode.trim() || !cName.trim()) {
       flash("a", "Vui lòng nhập Mã lớp và Tên môn học");
       return;
     }
+    const sh = SHIFTS.find((x) => x.n === Number(cShift)) || SHIFTS[0];
+    setSavingClass(true);
     try {
-      const created = await apiFetch<CourseClassItem>("/api/classes", {
+      const created = await apiFetch<CourseClassItem>("/api/classes/with-session", {
         method: "POST",
         body: JSON.stringify({
           class_code: cCode.trim(),
@@ -1174,17 +1178,9 @@ function CatalogTab({
           student_count: Number(cCount) || 40,
           required_room_type: cType,
           required_equipment: cEq.trim() || null,
-        }),
-      });
-      const sh = SHIFTS.find((x) => x.n === Number(cShift)) || SHIFTS[0];
-      await apiFetch("/api/timetable/sessions", {
-        method: "POST",
-        body: JSON.stringify({
-          class_id: created.id,
           weekday: Number(cWd),
           start_time: sh.start,
           end_time: sh.end,
-          room_id: null,
         }),
       });
       setCCode("");
@@ -1194,6 +1190,8 @@ function CatalogTab({
       flash("g", `Đã tạo lớp ${created.class_code} và đưa vào danh sách Chờ xếp phòng!`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể tạo lớp học phần");
+    } finally {
+      setSavingClass(false);
     }
   };
 
@@ -1327,7 +1325,7 @@ function CatalogTab({
               </div>
             </Field>
             <div className="flex items-end">
-              <Btn className="w-full" onClick={addClassAndSession}>
+              <Btn className="w-full" loading={savingClass} onClick={addClassAndSession}>
                 <I n="plus" s={16} />
                 Thêm lớp & buổi học
               </Btn>
