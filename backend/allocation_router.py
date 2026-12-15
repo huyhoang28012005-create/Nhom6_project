@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from datetime import date, time
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
@@ -30,8 +32,9 @@ from auth import (
     require_role,
     write_audit_log,
 )
-from database import get_db
-from models import CourseClass, Notification, Room, TimetableSession
+from database import get_db, lock_rows_for_update
+from excel_service import parse_shift
+from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
 from ops_router import check_first_closure
 
 allocation_router = APIRouter(prefix="/api/allocation", tags=["Allocation"])
@@ -81,6 +84,33 @@ def _booking_dto(s: TimetableSession, c: CourseClass) -> Booking:
     return Booking(s.id, s.room_id, s.weekday, s.start_time, s.end_time, getattr(c, "lecturer", None))
 
 
+def _active_room_booking_dtos(db: Session) -> list[Booking]:
+    result = []
+    reservations = db.query(RoomBooking).filter(
+        RoomBooking.status.in_(["PENDING", "APPROVED"])
+    )
+    for reservation in reservations:
+        try:
+            use_date = date.fromisoformat(reservation.use_date)
+            start, end = map(time.fromisoformat, parse_shift(reservation.shift_label))
+        except ValueError:
+            raise HTTPException(
+                status_code=409,
+                detail="Có yêu cầu đặt phòng chưa xác định được ngày hoặc giờ",
+            )
+        if use_date >= date.today():
+            result.append(
+                Booking(
+                    -reservation.id,
+                    reservation.room_id,
+                    use_date.isoweekday(),
+                    start,
+                    end,
+                )
+            )
+    return result
+
+
 def _violation_json(v: Violation) -> dict:
     return {"code": v.code.value, "message": v.message}
 
@@ -123,6 +153,7 @@ def run_allocation(
     body = body or RunRequest()
 
     if body.apply:
+        lock_rows_for_update(db, Room)
         check_first_closure(db)
 
     q = db.query(TimetableSession, CourseClass).join(
@@ -146,6 +177,7 @@ def run_allocation(
 
     target_ids = {s.id for s, _ in targets}
     existing = [_booking_dto(s, c) for s, c in rows if s.id not in target_ids]
+    existing.extend(_active_room_booking_dtos(db))
 
     rooms = [_room_dto(r) for r in db.query(Room).all()]
     requests = [_request_dto(s, c) for s, c in targets]
@@ -218,6 +250,7 @@ def validate_manual_assignment(
         .all()
     )
     bookings = [_booking_dto(s, c) for s, c in rows]
+    bookings.extend(_active_room_booking_dtos(db))
 
     violations = validate_assignment(
         _request_dto(session, course),

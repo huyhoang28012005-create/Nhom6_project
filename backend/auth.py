@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time as time_mod
 from datetime import datetime, timezone
@@ -17,11 +18,14 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Boolean, Column, DateTime, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, and_, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import Base, get_db
 from models import AuditLog
+
+logger = logging.getLogger(__name__)
 
 SECRET_KEY = os.getenv(
     "SECRET_KEY",
@@ -107,7 +111,7 @@ def decode_access_token(token: str) -> Optional[dict]:
         payload_json = base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8")
         payload = json.loads(payload_json)
 
-        if payload.get("exp", 0) < int(time_mod.time()):
+        if payload.get("exp", 0) <= int(time_mod.time()):
             return None
 
         return payload
@@ -132,6 +136,22 @@ class User(Base):
     department = Column(String(100), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+Index(
+    "uq_users_email_ci",
+    func.lower(func.trim(User.email)),
+    unique=True,
+    sqlite_where=and_(User.email.is_not(None), func.trim(User.email) != ""),
+    postgresql_where=and_(User.email.is_not(None), func.trim(User.email) != ""),
+)
+Index(
+    "uq_users_student_code_ci",
+    func.lower(func.trim(User.student_code)),
+    unique=True,
+    sqlite_where=and_(User.student_code.is_not(None), func.trim(User.student_code) != ""),
+    postgresql_where=and_(User.student_code.is_not(None), func.trim(User.student_code) != ""),
+)
 
 
 class LoginRequest(BaseModel):
@@ -289,6 +309,42 @@ def require_role(allowed_roles: List[str]):
     return role_checker
 
 
+def _normalize_identity(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
+
+
+def _ensure_unique_identity_fields(
+    db: Session,
+    email: Optional[str],
+    student_code: Optional[str],
+    exclude_user_id: Optional[int] = None,
+    username: Optional[str] = None,
+) -> None:
+    candidate_values = [
+        (email, "Email"),
+        (student_code, "MSSV"),
+    ]
+    if username is not None:
+        candidate_values.append((username, "Tên đăng nhập"))
+
+    for value, label in candidate_values:
+        normalized = _normalize_identity(value)
+        if not normalized:
+            continue
+        query = db.query(User).filter(
+            (func.lower(func.trim(User.username)) == normalized)
+            | (func.lower(func.trim(User.email)) == normalized)
+            | (func.lower(func.trim(User.student_code)) == normalized)
+        )
+        if exclude_user_id is not None:
+            query = query.filter(User.id != exclude_user_id)
+        if query.first() is not None:
+            raise HTTPException(status_code=409, detail=f"{label} đã được sử dụng")
+
+
 # ==============================================================================
 # 4. FASTAPI ROUTER: AUTH & QUẢN TRỊ TÀI KHOẢN (ADM-01)
 # ==============================================================================
@@ -341,15 +397,27 @@ def ensure_demo_users(db: Session) -> list[str]:
     for acc in DEMO_ACCOUNTS:
         existing = db.query(User).filter(User.username == acc["username"]).first()
         if not existing:
+            email = _normalize_identity(acc["email"])
+            student_code = _normalize_identity(acc["student_code"])
+            try:
+                _ensure_unique_identity_fields(
+                    db,
+                    email,
+                    student_code,
+                    username=acc["username"],
+                )
+            except HTTPException as exc:
+                logger.warning("Skipping demo account %s: %s", acc["username"], exc.detail)
+                continue
             db.add(
                 User(
                     username=acc["username"],
                     hashed_password=hash_password(acc["password"]),
                     full_name=acc["full_name"],
-                    email=acc["email"],
+                    email=email,
                     role=acc["role"],
                     department=acc["department"],
-                    student_code=acc["student_code"],
+                    student_code=student_code,
                     is_active=True,
                 )
             )
@@ -362,15 +430,22 @@ def ensure_demo_users(db: Session) -> list[str]:
 @auth_router.post("/login", response_model=LoginResponse, summary="Đăng nhập nhận Token")
 def login(creds: LoginRequest, db: Session = Depends(get_db)):
     identifier = creds.username.strip()
-    user = (
+    normalized_identifier = _normalize_identity(identifier)
+    matches = (
         db.query(User)
         .filter(
             (User.username == identifier)
-            | (User.email == identifier)
-            | (User.student_code == identifier)
+            | (func.lower(func.trim(User.email)) == normalized_identifier)
+            | (func.lower(func.trim(User.student_code)) == normalized_identifier)
         )
-        .first()
+        .all()
     )
+    if len(matches) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Thông tin đăng nhập khớp với nhiều tài khoản. Vui lòng liên hệ quản trị viên.",
+        )
+    user = matches[0] if matches else None
     if not user or not verify_password(creds.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -401,18 +476,25 @@ def register_student_account(body: RegisterRequest, db: Session = Depends(get_db
     username = body.username.strip()
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=409, detail="Tên đăng nhập đã tồn tại")
+    email = _normalize_identity(body.email)
+    student_code = _normalize_identity(body.student_code) or _normalize_identity(username)
+    _ensure_unique_identity_fields(db, email, student_code, username=username)
     user = User(
         username=username,
         hashed_password=hash_password(body.password),
         full_name=body.full_name.strip(),
-        email=body.email.strip() if body.email else None,
+        email=email,
         role=ROLE_STUDENT,
-        student_code=body.student_code.strip() if body.student_code else username,
+        student_code=student_code,
         department=body.department.strip() if body.department else "Sinh viên",
         is_active=True,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Tên đăng nhập, email hoặc MSSV đã được sử dụng")
     db.refresh(user)
     return user
 
@@ -447,14 +529,17 @@ def create_user_by_admin(
     username = body.username.strip()
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=409, detail="Tên đăng nhập đã tồn tại")
+    email = _normalize_identity(body.email)
+    student_code = _normalize_identity(body.student_code)
+    _ensure_unique_identity_fields(db, email, student_code, username=username)
 
     new_user = User(
         username=username,
         hashed_password=hash_password(body.password),
         full_name=body.full_name.strip(),
-        email=body.email.strip() if body.email else None,
+        email=email,
         role=role,
-        student_code=body.student_code.strip() if body.student_code else None,
+        student_code=student_code,
         department=body.department.strip() if body.department else None,
         is_active=True,
     )
@@ -467,7 +552,11 @@ def create_user_by_admin(
         new_value=role,
         reason="Quản trị viên tạo tài khoản mới",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Tên đăng nhập, email hoặc MSSV đã được sử dụng")
     db.refresh(new_user)
     return new_user
 
@@ -487,6 +576,16 @@ def update_user_by_admin(
     if not user:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
 
+    email = _normalize_identity(body.email) if body.email is not None else user.email
+    student_code = _normalize_identity(body.student_code) if body.student_code is not None else user.student_code
+    if body.email is not None or body.student_code is not None:
+        _ensure_unique_identity_fields(
+            db,
+            email if body.email is not None else None,
+            student_code if body.student_code is not None else None,
+            exclude_user_id=user.id,
+        )
+
     old_role = user.role
     if body.role is not None:
         role = body.role.strip().upper()
@@ -503,10 +602,8 @@ def update_user_by_admin(
 
     if body.full_name is not None:
         user.full_name = body.full_name.strip()
-    if body.email is not None:
-        user.email = body.email.strip() or None
-    if body.student_code is not None:
-        user.student_code = body.student_code.strip() or None
+    user.email = email
+    user.student_code = student_code
     if body.department is not None:
         user.department = body.department.strip() or None
 
@@ -519,7 +616,11 @@ def update_user_by_admin(
         new_value=f"{user.role} ({'Active' if user.is_active else 'Locked'})",
         reason="Cập nhật hồ sơ / quyền người dùng",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email hoặc MSSV đã được sử dụng")
     db.refresh(user)
     return user
 
@@ -583,12 +684,28 @@ def toggle_user_active(
 
 @auth_router.post("/seed", summary="Khởi tạo 04 tài khoản mẫu để nghiệm thu Sprint")
 def seed_demo_users_endpoint(db: Session = Depends(get_db)):
+    environment = os.getenv("ENVIRONMENT", "production").strip().lower()
+    if environment not in {"development", "test"}:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Endpoint tài khoản mẫu chỉ khả dụng trong môi trường phát triển và kiểm thử",
+        )
+
     created = ensure_demo_users(db)
+    available_accounts = []
+    for account in DEMO_ACCOUNTS:
+        user = db.query(User).filter(User.username == account["username"]).first()
+        if user and verify_password(account["password"], user.hashed_password):
+            available_accounts.append(
+                {
+                    "username": account["username"],
+                    "password": account["password"],
+                    "role": account["role"],
+                    "full_name": account["full_name"],
+                }
+            )
     return {
-        "message": "Đã khởi tạo thành công tài khoản mẫu 4 vai trò",
+        "message": "Đã đồng bộ tài khoản mẫu trong môi trường phát triển và kiểm thử",
         "created_users": created,
-        "accounts": [
-            {"username": a["username"], "password": a["password"], "role": a["role"], "full_name": a["full_name"]}
-            for a in DEMO_ACCOUNTS
-        ],
+        "accounts": available_accounts,
     }

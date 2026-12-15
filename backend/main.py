@@ -39,13 +39,14 @@ from auth import (
     require_role,
     write_audit_log,
 )
-from database import Base, SessionLocal, engine, get_db
+from database import Base, SessionLocal, engine, get_db, lock_row_for_update
 from excel_service import read_timetable_excel
-from models import CourseClass, Notification, Room, TimetableSession
+from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
 from ops_router import (
     WEEKDAY_LABELS,
     check_final_closure,
     check_first_closure,
+    check_timetable_room_booking_conflict,
     ops_router,
     seed_demo_dataset,
 )
@@ -75,6 +76,46 @@ def _ensure_sqlite_migrations() -> None:
                 conn.execute(text("ALTER TABLE users ADD COLUMN student_code VARCHAR(30)"))
             if "department" not in u_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN department VARCHAR(100)"))
+        with engine.connect() as conn:
+            for column in ("email", "student_code"):
+                duplicate_groups = conn.execute(
+                    text(
+                        f"""
+                        SELECT COUNT(*) FROM (
+                            SELECT lower(trim({column}))
+                            FROM users
+                            WHERE {column} IS NOT NULL AND trim({column}) <> ''
+                            GROUP BY lower(trim({column}))
+                            HAVING COUNT(*) > 1
+                        )
+                        """
+                    )
+                ).scalar()
+                if duplicate_groups:
+                    raise RuntimeError(
+                        f"Cannot apply unique {column} index: existing users contain "
+                        f"{duplicate_groups} duplicate group(s); resolve them before startup."
+                    )
+        if engine.dialect.name in {"sqlite", "postgresql"}:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_ci "
+                        "ON users (lower(trim(email))) "
+                        "WHERE email IS NOT NULL AND trim(email) <> ''"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_student_code_ci "
+                        "ON users (lower(trim(student_code))) "
+                        "WHERE student_code IS NOT NULL AND trim(student_code) <> ''"
+                    )
+                )
+        else:
+            for index in User.__table__.indexes:
+                if index.name in {"uq_users_email_ci", "uq_users_student_code_ci"}:
+                    index.create(bind=engine, checkfirst=True)
 
 
 _ensure_sqlite_migrations()
@@ -177,7 +218,6 @@ def _validate_session_placement(
     end_time: time,
     room_id: Optional[int],
     ignore_session_id: Optional[int] = None,
-    allow_overload: bool = False,
 ) -> Optional[Room]:
         # 1. Kiểm tra chính lớp học phần đó không bị trùng giờ
     class_conflict_q = db.query(TimetableSession).filter(
@@ -216,9 +256,13 @@ def _validate_session_placement(
     if room_id is None:
         return None
 
-    room = db.query(Room).filter(Room.id == room_id).first()
+    room = lock_row_for_update(db, Room, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy phòng học")
+
+    check_timetable_room_booking_conflict(
+        db, room.id, weekday, start_time, end_time
+    )
 
     booked_rows = (
         db.query(TimetableSession, CourseClass)
@@ -285,9 +329,7 @@ def _validate_session_placement(
                     )
             raise HTTPException(status_code=409, detail=hard_v[0].message)
 
-        # BR-02: Nếu cán bộ chưa xác nhận ghi đè cảnh báo quá tải (allow_overload=False) -> báo 409 kèm chi tiết
-        if not allow_overload:
-            raise HTTPException(status_code=409, detail=violations[0].message)
+        raise HTTPException(status_code=409, detail=violations[0].message)
 
     return room
 
@@ -349,9 +391,54 @@ def update_room(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    room = db.query(Room).filter(Room.id == room_id).first()
+    room = lock_row_for_update(db, Room, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy phòng học")
+
+    scheduled_classes = (
+        db.query(CourseClass)
+        .join(TimetableSession, TimetableSession.class_id == CourseClass.id)
+        .filter(TimetableSession.room_id == room_id)
+        .all()
+    )
+    new_equipment = parse_equipment(room_data.equipment)
+    for course in scheduled_classes:
+        if course.student_count > room_data.capacity:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Sức chứa mới nhỏ hơn sĩ số lớp {course.class_code} "
+                    f"({course.student_count} người)"
+                ),
+            )
+        if course.required_room_type != room_data.room_type:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Loại phòng mới không đáp ứng lớp {course.class_code}",
+            )
+        missing_equipment = parse_equipment(course.required_equipment) - new_equipment
+        if missing_equipment:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Thiết bị mới thiếu yêu cầu của lớp {course.class_code}: "
+                    f"{', '.join(sorted(missing_equipment))}"
+                ),
+            )
+
+    oversized_booking = db.query(RoomBooking).filter(
+        RoomBooking.room_id == room_id,
+        RoomBooking.status.in_(["PENDING", "APPROVED"]),
+        RoomBooking.attendee_count > room_data.capacity,
+    ).first()
+    if oversized_booking:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Sức chứa mới nhỏ hơn số người của yêu cầu đặt phòng "
+                f"#{oversized_booking.id} ({oversized_booking.attendee_count} người)"
+            ),
+        )
 
     old_info = f"{room.room_code} ({room.capacity} chỗ)"
     for field, value in room_data.model_dump().items():
@@ -468,18 +555,27 @@ def update_class(
     if course_class is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy lớp học phần")
 
-    if (course_class.lecturer or "").strip().casefold() != (class_data.lecturer or "").strip().casefold():
-        course_class.lecturer = class_data.lecturer
-        for session in db.query(TimetableSession).filter_by(class_id=class_id):
-            conflict = _find_lecturer_schedule_conflict(
-                db, course_class, session.weekday, session.start_time, session.end_time, session.id
-            )
-            if conflict:
-                db.rollback()
-                raise HTTPException(status_code=409, detail=conflict)
-
     for field, value in class_data.model_dump().items():
         setattr(course_class, field, value)
+
+    scheduled_sessions = db.query(TimetableSession).filter_by(class_id=class_id).all()
+    for session in scheduled_sessions:
+        try:
+            _validate_session_placement(
+                db=db,
+                course_class=course_class,
+                weekday=session.weekday,
+                start_time=session.start_time,
+                end_time=session.end_time,
+                room_id=session.room_id,
+                ignore_session_id=session.id,
+            )
+        except HTTPException as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Không thể cập nhật lớp vì lịch hiện tại không còn hợp lệ: {exc.detail}",
+            )
 
     try:
         write_audit_log(
@@ -564,7 +660,6 @@ def get_timetable_session(session_id: int, db: Session = Depends(get_db)):
 )
 def create_timetable_session(
     session_data: TimetableSessionCreate,
-    allow_overload: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
@@ -581,7 +676,6 @@ def create_timetable_session(
         start_time=session_data.start_time,
         end_time=session_data.end_time,
         room_id=session_data.room_id,
-        allow_overload=allow_overload,
     )
 
     session = TimetableSession(**session_data.model_dump())
@@ -611,7 +705,6 @@ def create_timetable_session(
 def update_timetable_session(
     session_id: int,
     session_data: TimetableSessionCreate,
-    allow_overload: bool = Query(default=False, description="Cho phép lưu kèm cảnh báo quá tải sức chứa (BR-02)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
@@ -635,7 +728,6 @@ def update_timetable_session(
         end_time=session_data.end_time,
         room_id=session_data.room_id,
         ignore_session_id=session_id,
-        allow_overload=allow_overload,
     )
 
     old_code = old_room.room_code if old_room else "Chờ xếp phòng"
@@ -792,6 +884,7 @@ async def import_timetable_excel(
 
     sessions_to_create: list[TimetableSession] = []
     created_classes_cache: dict[str, CourseClass] = {}
+    batch_lecturers: list[tuple[int, time, time, str, str]] = []
     errors: list[dict] = []
 
 
@@ -840,25 +933,6 @@ async def import_timetable_excel(
         start_time = time.fromisoformat(row["start_time"])
         end_time = time.fromisoformat(row["end_time"])
 
-        class_conflict = (
-            db.query(TimetableSession)
-            .filter(
-                TimetableSession.class_id == course_class.id,
-                TimetableSession.weekday == row["weekday"],
-                TimetableSession.start_time < end_time,
-                TimetableSession.end_time > start_time,
-            )
-            .first()
-        )
-        if class_conflict is not None:
-            errors.append(
-                {
-                    "row": row_number,
-                    "message": f"Lớp {course_class.class_code} đã có lịch trong khoảng thời gian này",
-                }
-            )
-            continue
-
         batch_class_conflict = any(
             previous.class_id == course_class.id
             and previous.weekday == row["weekday"]
@@ -875,6 +949,23 @@ async def import_timetable_excel(
             )
             continue
 
+        lecturer = (course_class.lecturer or "").strip()
+        batch_lecturer_conflict = any(
+            previous_weekday == row["weekday"]
+            and previous_start < end_time
+            and previous_end > start_time
+            and lecturer
+            and previous_lecturer.casefold() == lecturer.casefold()
+            for previous_weekday, previous_start, previous_end, previous_lecturer, _ in batch_lecturers
+        )
+        if batch_lecturer_conflict:
+            errors.append(
+                {
+                    "row": row_number,
+                    "message": f"Giảng viên {lecturer} bị trùng lịch với một dòng khác trong file",
+                }
+            )
+            continue
 
         room: Optional[Room] = None
         room_code = row["room_code"]
@@ -882,36 +973,6 @@ async def import_timetable_excel(
             room = db.query(Room).filter(Room.room_code == room_code).first()
             if room is None:
                 errors.append({"row": row_number, "message": f"Không tìm thấy phòng {room_code}"})
-                continue
-            if room.capacity < course_class.student_count:
-                errors.append({"row": row_number, "message": f"Phòng {room_code} không đủ sức chứa"})
-                continue
-            if room.room_type != course_class.required_room_type:
-                errors.append({"row": row_number, "message": f"Phòng {room_code} không đúng loại phòng"})
-                continue
-
-            missing_eq = parse_equipment(course_class.required_equipment) - parse_equipment(room.equipment)
-            if missing_eq:
-                errors.append(
-                    {
-                        "row": row_number,
-                        "message": f"Phòng {room_code} thiếu thiết bị: " + ", ".join(sorted(missing_eq)),
-                    }
-                )
-                continue
-
-            room_conflict = (
-                db.query(TimetableSession)
-                .filter(
-                    TimetableSession.room_id == room.id,
-                    TimetableSession.weekday == row["weekday"],
-                    TimetableSession.start_time < end_time,
-                    TimetableSession.end_time > start_time,
-                )
-                .first()
-            )
-            if room_conflict is not None:
-                errors.append({"row": row_number, "message": f"Phòng {room_code} đã có lịch trong khoảng thời gian này"})
                 continue
 
             batch_room_conflict = any(
@@ -930,13 +991,36 @@ async def import_timetable_excel(
                 )
                 continue
 
-        sessions_to_create.append(
-            TimetableSession(
-                class_id=course_class.id,
+        try:
+            _validate_session_placement(
+                db=db,
+                course_class=course_class,
                 weekday=row["weekday"],
                 start_time=start_time,
                 end_time=end_time,
-                room_id=room.id if room is not None else None,
+                room_id=room.id if room else None,
+            )
+        except HTTPException as exc:
+            errors.append({"row": row_number, "message": exc.detail})
+            continue
+
+        pending_session = TimetableSession(
+            class_id=course_class.id,
+            weekday=row["weekday"],
+            start_time=start_time,
+            end_time=end_time,
+            room_id=room.id if room is not None else None,
+        )
+        sessions_to_create.append(
+            pending_session
+        )
+        batch_lecturers.append(
+            (
+                row["weekday"],
+                start_time,
+                end_time,
+                lecturer,
+                course_class.class_code,
             )
         )
 
