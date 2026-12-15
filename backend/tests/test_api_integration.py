@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import csv
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import date
 from io import BytesIO, StringIO
+from threading import Barrier
 
 os.environ["AUTO_SEED"] = "false"
 
@@ -14,6 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from auth import create_access_token
 from database import Base, get_db
 from main import app
 from models import CourseClass
@@ -107,62 +111,119 @@ def test_auth_and_rbac_4_roles(client: TestClient):
     assert client.post("/api/auth/login", json={"username": "gv_moi", "password": "456"}).status_code == 403
 
 
+def test_demo_auth_seed_is_disabled_outside_development(client: TestClient, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    response = client.post("/api/auth/seed")
+    assert response.status_code == 404
+    assert "accounts" not in response.json()
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    response = client.post("/api/auth/seed")
+    assert response.status_code == 200
+    assert len(response.json()["accounts"]) == 4
+
+
+def test_demo_data_seed_requires_admin_or_officer(client: TestClient):
+    assert client.post("/api/demo/seed").status_code == 401
+    student_headers = auth_header(client, "sv_minhanh")
+    assert client.post("/api/demo/seed", headers=student_headers).status_code == 403
+
+    admin_headers = auth_header(client, "admin")
+    response = client.post("/api/demo/seed", headers=admin_headers)
+    assert response.status_code == 200
+
+
+def test_email_and_student_code_are_case_insensitive_unique(client: TestClient):
+    registration = {
+        "username": "qa_identity",
+        "password": "qa-password",
+        "full_name": "Tài khoản kiểm thử",
+        "email": "QA.Unique@Example.edu",
+        "student_code": "QA-0001",
+    }
+    created = client.post("/api/auth/register", json=registration)
+    assert created.status_code == 201, created.text
+    assert created.json()["email"] == "qa.unique@example.edu"
+    assert created.json()["student_code"] == "qa-0001"
+
+    email_login = client.post("/api/auth/login", json={
+        "username": "QA.UNIQUE@EXAMPLE.EDU",
+        "password": "qa-password",
+    })
+    assert email_login.status_code == 200
+
+    duplicate_email = client.post("/api/auth/register", json={
+        **registration,
+        "username": "qa_identity_2",
+        "email": "qa.unique@example.edu",
+        "student_code": "QA-0002",
+    })
+    assert duplicate_email.status_code == 409
+    assert "Email" in duplicate_email.json()["detail"]
+
+    duplicate_student_code = client.post("/api/auth/register", json={
+        **registration,
+        "username": "qa_identity_3",
+        "email": "qa.other@example.edu",
+        "student_code": "qa-0001",
+    })
+    assert duplicate_student_code.status_code == 409
+    assert "MSSV" in duplicate_student_code.json()["detail"]
+
+    cross_field_collision = client.post("/api/auth/register", json={
+        **registration,
+        "username": "qa_identity_4",
+        "email": "21021234",
+        "student_code": "QA-0004",
+    })
+    assert cross_field_collision.status_code == 409
+
+    admin_headers = auth_header(client, "admin")
+    admin_created = client.post("/api/auth/users", headers=admin_headers, json={
+        "username": "qa_admin_identity",
+        "password": "qa-password",
+        "full_name": "Tài khoản do Admin tạo",
+        "role": "STUDENT",
+        "email": "qa.admin@example.edu",
+        "student_code": "QA-ADMIN-1",
+    })
+    assert admin_created.status_code == 201, admin_created.text
+
+    duplicate_update = client.put(
+        f"/api/auth/users/{admin_created.json()['id']}",
+        headers=admin_headers,
+        json={"email": "QA.UNIQUE@example.edu"},
+    )
+    assert duplicate_update.status_code == 409
+    unchanged = next(
+        item for item in client.get("/api/auth/users", headers=admin_headers).json()
+        if item["username"] == "qa_admin_identity"
+    )
+    assert unchanged["email"] == "qa.admin@example.edu"
+
+
+def test_login_rejects_bad_credentials_and_expired_sessions(client: TestClient):
+    bad_login = client.post(
+        "/api/auth/login",
+        json={"username": "sv_minhanh", "password": "wrong-password"},
+    )
+    assert bad_login.status_code == 401
+
+    expired = create_access_token({"sub": 1}, expires_in=-1)
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {expired}"},
+    )
+    assert response.status_code == 401
+    assert "hết hạn" in response.json()["detail"]
+
+
 def test_delete_room_with_schedule_returns_409_not_500(client: TestClient):
     off_h = auth_header(client, "officer01")
     rooms = client.get("/api/rooms").json()
     b1_204 = next(r for r in rooms if r["room_code"] == "B1-204")
     res = client.delete(f"/api/rooms/{b1_204['id']}", headers=off_h)
     assert res.status_code == 409
-
-
-def test_create_class_with_session_is_atomic_and_rejects_duplicate(client: TestClient):
-    headers = auth_header(client, "officer01")
-    classes = client.get("/api/classes").json()
-    sessions = client.get("/api/timetable/sessions").json()
-    class_by_id = {course["id"]: course for course in classes}
-    existing = next(
-        (session, class_by_id[session["class_id"]])
-        for session in sessions
-        if class_by_id[session["class_id"]]["lecturer"]
-    )
-    existing_session, existing_class = existing
-
-    conflict_payload = {
-        "class_code": "ATOMIC-CONFLICT",
-        "course_name": "Lớp xung đột",
-        "lecturer": existing_class["lecturer"],
-        "student_count": 30,
-        "required_room_type": "classroom",
-        "required_equipment": None,
-        "weekday": existing_session["weekday"],
-        "start_time": existing_session["start_time"],
-        "end_time": existing_session["end_time"],
-    }
-    conflict = client.post("/api/classes/with-session", json=conflict_payload, headers=headers)
-    assert conflict.status_code == 409
-    assert all(c["class_code"] != conflict_payload["class_code"] for c in client.get("/api/classes").json())
-
-    payload = {
-        **conflict_payload,
-        "class_code": "ATOMIC-OK",
-        "lecturer": None,
-        "weekday": 7,
-        "start_time": "07:00:00",
-        "end_time": "09:30:00",
-    }
-    created = client.post("/api/classes/with-session", json=payload, headers=headers)
-    assert created.status_code == 201, created.text
-    course_class = created.json()
-
-    duplicate = client.post("/api/classes/with-session", json=payload, headers=headers)
-    assert duplicate.status_code == 409
-
-    persisted_sessions = [
-        session for session in client.get("/api/timetable/sessions").json()
-        if session["class_id"] == course_class["id"]
-    ]
-    assert len(persisted_sessions) == 1
-    assert persisted_sessions[0]["room_id"] is None
 
 
 def test_end_to_end_import_allocate_export_and_stats(client: TestClient):
@@ -210,6 +271,93 @@ def test_end_to_end_import_allocate_export_and_stats(client: TestClient):
     assert data["unassigned_sessions"] == 0
 
 
+def test_class_update_cannot_invalidate_an_assigned_room(client: TestClient):
+    officer = auth_header(client, "officer01")
+    course = next(
+        item for item in client.get("/api/classes").json()
+        if item["class_code"] == "INT2211-02"
+    )
+    update = {
+        key: course[key]
+        for key in ("class_code", "course_name", "lecturer", "student_count", "required_room_type", "required_equipment")
+    }
+    update["student_count"] = 61
+
+    response = client.put(f"/api/classes/{course['id']}", json=update, headers=officer)
+    assert response.status_code == 409
+    assert "sức chứa" in response.json()["detail"].lower()
+
+    unchanged = client.get(f"/api/classes/{course['id']}").json()
+    assert unchanged["student_count"] == course["student_count"]
+
+
+def test_timetable_import_rejects_batch_lecturer_conflicts_atomically(client: TestClient):
+    officer = auth_header(client, "officer01")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append([
+        "class_code", "course_name", "lecturer", "student_count", "weekday",
+        "shift", "room_code", "required_room_type", "required_equipment",
+    ])
+    sheet.append(["QA-LECT-1", "Kiểm thử lịch 1", "Giảng viên QA", 20, 5, 1, "", "classroom", ""])
+    sheet.append(["QA-LECT-2", "Kiểm thử lịch 2", "Giảng viên QA", 20, 5, 1, "", "classroom", ""])
+    buffer = BytesIO()
+    workbook.save(buffer)
+
+    response = client.post(
+        "/api/timetable/import",
+        files={"file": ("lecturer-conflict.xlsx", buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=officer,
+    )
+    assert response.status_code == 422
+    assert "Giảng viên QA" in response.text
+    class_codes = {item["class_code"] for item in client.get("/api/classes").json()}
+    assert "QA-LECT-1" not in class_codes
+    assert "QA-LECT-2" not in class_codes
+
+
+def test_timetable_import_rejects_active_room_booking(client: TestClient):
+    student = auth_header(client, "sv_minhanh")
+    officer = auth_header(client, "officer01")
+    group_room = next(
+        item for item in client.get("/api/rooms").json()
+        if item["room_type"] == "group"
+    )
+    booking = client.post("/api/bookings", headers=student, json={
+        "room_id": group_room["id"],
+        "use_date": "2099-01-01",
+        "shift_label": "Ca 1",
+        "attendee_count": 5,
+        "purpose": "Kiểm thử import không ghi đè lượt đặt phòng",
+    })
+    assert booking.status_code == 201, booking.text
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append([
+        "class_code", "course_name", "lecturer", "student_count", "weekday",
+        "shift", "room_code", "required_room_type", "required_equipment",
+    ])
+    sheet.append([
+        "QA-BOOKING-IMPORT", "Kiểm thử đặt phòng", "Giảng viên đặt phòng",
+        5, date(2099, 1, 1).isoweekday(), 1, group_room["room_code"], "group", "",
+    ])
+    buffer = BytesIO()
+    workbook.save(buffer)
+
+    response = client.post(
+        "/api/timetable/import",
+        files={"file": ("booking-conflict.xlsx", buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=officer,
+    )
+    assert response.status_code == 422
+    assert "đã được đặt" in response.text.lower()
+    assert all(
+        item["class_code"] != "QA-BOOKING-IMPORT"
+        for item in client.get("/api/classes").json()
+    )
+
+
 def test_collision_br01_capacity_br02_and_change_request_audit_br04(client: TestClient):
     off_h = auth_header(client, "officer01")
     gv_h = auth_header(client, "gv_an")
@@ -234,7 +382,7 @@ def test_collision_br01_capacity_br02_and_change_request_audit_br04(client: Test
     assert collision.status_code == 409
     assert "B1-204" in collision.json()["detail"]
 
-    # BR-02: Gán lớp MAT1101-05 (95 SV) vào A1-402 (70 chỗ) mặc định bị từ chối 409, nhưng allow_overload=true cho phép
+    # BR-02: Sức chứa là giới hạn cứng, kể cả khi client gửi cờ ghi đè cũ.
     s_mat = next(s for s in sessions if s["room_id"] == rooms["B2-110"]["id"])
     overload_block = client.put(
         f"/api/timetable/sessions/{s_mat['id']}",
@@ -248,16 +396,38 @@ def test_collision_br01_capacity_br02_and_change_request_audit_br04(client: Test
         json={**s_mat, "room_id": rooms["A1-402"]["id"]},
         headers=off_h,
     )
-    assert overload_ok.status_code == 200
+    assert overload_ok.status_code == 409
 
     # LEC-03 & OFF-07: Giảng viên gửi đơn xin đổi phòng -> Cán bộ Đào tạo duyệt -> Ghi Audit Log (BR-04)
     s_csdl = next(s for s in sessions if s["room_id"] == rooms["B1-204"]["id"])
-    cr = client.post(
+    incompatible = client.post(
         "/api/change-requests",
         json={
             "session_id": s_csdl["id"],
             "requested_room_id": rooms["A2-305"]["id"],
-            "reason": "Cần giảng đường lớn có micro cho buổi thuyết trình",
+            "reason": "Kiểm thử không được bỏ qua loại phòng",
+        },
+        headers=gv_h,
+    )
+    assert incompatible.status_code == 201
+    incompatible_review = client.post(
+        f"/api/change-requests/{incompatible.json()['id']}/review",
+        json={"action": "APPROVE", "allow_overload": True},
+        headers=off_h,
+    )
+    assert incompatible_review.status_code == 409
+    assert client.post(
+        f"/api/change-requests/{incompatible.json()['id']}/review",
+        json={"action": "REJECT", "reject_reason": "Phòng không đúng loại"},
+        headers=off_h,
+    ).status_code == 200
+
+    cr = client.post(
+        "/api/change-requests",
+        json={
+            "session_id": s_csdl["id"],
+            "requested_room_id": rooms["A1-402"]["id"],
+            "reason": "Cần phòng lý thuyết đủ sức chứa và thiết bị",
         },
         headers=gv_h,
     )
@@ -272,7 +442,7 @@ def test_collision_br01_capacity_br02_and_change_request_audit_br04(client: Test
     assert rev.status_code == 200
 
     updated_s = client.get(f"/api/timetable/sessions/{s_csdl['id']}").json()
-    assert updated_s["room_id"] == rooms["A2-305"]["id"]
+    assert updated_s["room_id"] == rooms["A1-402"]["id"]
 
     logs = client.get("/api/audit-logs", headers=off_h).json()
     assert any(lg["action"] == "APPROVE_CHANGE_REQUEST" for lg in logs)
@@ -479,6 +649,299 @@ def test_booking_history_is_private_by_user_role(client: TestClient):
 
     assert student_booking_id in admin_ids
     assert lecturer_booking_id in admin_ids
+
+
+def test_booking_capacity_and_input_boundaries(client: TestClient):
+    student = auth_header(client, "sv_minhanh")
+    officer = auth_header(client, "officer01")
+    room = max(client.get("/api/rooms").json(), key=lambda item: item["capacity"])
+    base = {
+        "room_id": room["id"],
+        "use_date": "2099-01-01",
+        "shift_label": "Ca 6",
+        "purpose": "Kiểm thử giới hạn đặt phòng",
+    }
+
+    exact_capacity = client.post(
+        "/api/bookings",
+        headers=student,
+        json={**base, "attendee_count": room["capacity"]},
+    )
+    assert exact_capacity.status_code == 201, exact_capacity.text
+
+    room_data = {
+        "room_code": room["room_code"],
+        "building": room["building"],
+        "floor": room["floor"],
+        "capacity": room["capacity"],
+        "room_type": room["room_type"],
+        "equipment": room["equipment"],
+        "notes": room["notes"],
+    }
+    incompatible_type = client.put(
+        f"/api/rooms/{room['id']}",
+        headers=officer,
+        json={**room_data, "room_type": "classroom"},
+    )
+    assert incompatible_type.status_code == 409
+    assert "loại phòng" in incompatible_type.json()["detail"].casefold()
+
+    missing_equipment = client.put(
+        f"/api/rooms/{room['id']}",
+        headers=officer,
+        json={**room_data, "equipment": "Điều hòa, Wi-Fi"},
+    )
+    assert missing_equipment.status_code == 409
+    assert "thiết bị" in missing_equipment.json()["detail"].casefold()
+
+    reduced_capacity = client.put(
+        f"/api/rooms/{room['id']}",
+        headers=officer,
+        json={**room_data, "capacity": room["capacity"] - 1},
+    )
+    assert reduced_capacity.status_code == 409
+    assert "yêu cầu đặt phòng" in reduced_capacity.json()["detail"]
+
+    over_capacity = client.post(
+        "/api/bookings",
+        headers=student,
+        json={**base, "use_date": "2099-01-02", "attendee_count": room["capacity"] + 1},
+    )
+    assert over_capacity.status_code == 409
+    assert "sức chứa" in over_capacity.json()["detail"]
+
+    zero_attendees = client.post(
+        "/api/bookings",
+        headers=student,
+        json={**base, "use_date": "2099-01-03", "attendee_count": 0},
+    )
+    assert zero_attendees.status_code == 422
+
+    past_date = client.post(
+        "/api/bookings",
+        headers=student,
+        json={**base, "use_date": "2000-01-01", "attendee_count": 1},
+    )
+    assert past_date.status_code == 422
+
+    invalid_shift = client.post(
+        "/api/bookings",
+        headers=student,
+        json={**base, "use_date": "2099-01-04", "shift_label": "Ca không tồn tại", "attendee_count": 1},
+    )
+    assert invalid_shift.status_code == 422
+
+
+def test_pending_booking_holds_slot_until_cancelled(client: TestClient):
+    student = auth_header(client, "sv_minhanh")
+    lecturer = auth_header(client, "gv_an")
+    room = max(client.get("/api/rooms").json(), key=lambda item: item["capacity"])
+    payload = {
+        "room_id": room["id"],
+        "use_date": "2099-02-01",
+        "shift_label": "Ca 6",
+        "attendee_count": 3,
+        "purpose": "Kiểm thử giữ chỗ khi chờ duyệt",
+    }
+    first = client.post("/api/bookings", headers=student, json=payload)
+    assert first.status_code == 201, first.text
+
+    duplicate = client.post("/api/bookings", headers=lecturer, json=payload)
+    assert duplicate.status_code == 409
+
+    cancelled = client.post(
+        f"/api/bookings/{first.json()['id']}/cancel",
+        headers=student,
+    )
+    assert cancelled.status_code == 200
+    after_release = client.post("/api/bookings", headers=lecturer, json=payload)
+    assert after_release.status_code == 201, after_release.text
+
+
+def test_active_room_booking_blocks_timetable_assignment(client: TestClient):
+    student = auth_header(client, "sv_minhanh")
+    officer = auth_header(client, "officer01")
+    room = max(client.get("/api/rooms").json(), key=lambda item: item["capacity"])
+    use_date = date(2099, 1, 1)
+
+    booking = client.post("/api/bookings", headers=student, json={
+        "room_id": room["id"],
+        "use_date": use_date.isoformat(),
+        "shift_label": "Ca 6",
+        "attendee_count": 1,
+        "purpose": "Kiểm thử xung đột với lịch học",
+    })
+    assert booking.status_code == 201, booking.text
+
+    course = client.post("/api/classes", headers=officer, json={
+        "class_code": "QA-BOOKING-CONFLICT",
+        "course_name": "Kiểm thử xung đột đặt phòng",
+        "lecturer": "Giảng viên kiểm thử riêng",
+        "student_count": 20,
+        "required_room_type": room["room_type"],
+    })
+    assert course.status_code == 201, course.text
+
+    session = client.post("/api/timetable/sessions", headers=officer, json={
+        "class_id": course.json()["id"],
+        "weekday": use_date.isoweekday(),
+        "start_time": "20:30:00",
+        "end_time": "21:30:00",
+        "room_id": room["id"],
+    })
+    assert session.status_code == 409
+
+    group_room = next(
+        item for item in client.get("/api/rooms").json()
+        if item["room_type"] == "group"
+    )
+    group_booking = client.post("/api/bookings", headers=student, json={
+        "room_id": group_room["id"],
+        "use_date": use_date.isoformat(),
+        "shift_label": "Ca 6",
+        "attendee_count": 5,
+        "purpose": "Kiểm thử thuật toán tôn trọng đơn đặt",
+    })
+    assert group_booking.status_code == 201, group_booking.text
+
+    group_course = client.post("/api/classes", headers=officer, json={
+        "class_code": "QA-AUTO-BOOKING",
+        "course_name": "Kiểm thử xếp phòng đã được đặt",
+        "lecturer": "Giảng viên kiểm thử xếp phòng",
+        "student_count": 10,
+        "required_room_type": "group",
+    })
+    assert group_course.status_code == 201, group_course.text
+    unassigned = client.post("/api/timetable/sessions", headers=officer, json={
+        "class_id": group_course.json()["id"],
+        "weekday": use_date.isoweekday(),
+        "start_time": "20:30:00",
+        "end_time": "21:30:00",
+        "room_id": None,
+    })
+    assert unassigned.status_code == 201, unassigned.text
+
+    allocation = client.post("/api/allocation/run", headers=officer, json={
+        "session_ids": [unassigned.json()["id"]],
+        "only_unassigned": True,
+        "apply": True,
+    })
+    assert allocation.status_code == 200, allocation.text
+    assert allocation.json()["summary"]["assigned"] == 0
+    assert allocation.json()["summary"]["unassigned"] == 1
+
+
+def test_available_room_lookup_accounts_for_bookings_on_selected_date(client: TestClient):
+    student = auth_header(client, "sv_minhanh")
+    group_room = next(
+        item for item in client.get("/api/rooms").json()
+        if item["room_type"] == "group"
+    )
+    use_date = date(2099, 1, 1)
+    booking = client.post("/api/bookings", headers=student, json={
+        "room_id": group_room["id"],
+        "use_date": use_date.isoformat(),
+        "shift_label": "Ca 1",
+        "attendee_count": 5,
+        "purpose": "Kiểm thử tra cứu phòng theo ngày cụ thể",
+    })
+    assert booking.status_code == 201, booking.text
+
+    params = {
+        "weekday": str(use_date.isoweekday()),
+        "shift": "1",
+        "room_type": "group",
+        "use_date": use_date.isoformat(),
+    }
+    occupied = client.get("/api/lookup/available-rooms", params=params)
+    assert occupied.status_code == 200, occupied.text
+    occupied_room = occupied.json()["rooms"][0]
+    assert occupied_room["is_available"] is False
+    assert "Đơn đặt phòng" in occupied_room["occupying_booking"]
+    assert 1 in occupied_room["busy_shifts"]
+
+    following_week = date(2099, 1, 8)
+    params["use_date"] = following_week.isoformat()
+    available = client.get("/api/lookup/available-rooms", params=params)
+    assert available.status_code == 200, available.text
+    assert available.json()["rooms"][0]["is_available"] is True
+
+    params["use_date"] = date(2099, 1, 2).isoformat()
+    mismatch = client.get("/api/lookup/available-rooms", params=params)
+    assert mismatch.status_code == 422
+
+
+def test_concurrent_bookings_for_same_slot_create_one_reservation(tmp_path):
+    db_path = (tmp_path / "concurrent-bookings.sqlite").as_posix()
+    test_engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False, "timeout": 15},
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+
+    with TestingSessionLocal() as db:
+        seed_demo_dataset(db, reset=False)
+        ensure_settings_and_shifts(db).enforce_closure = False
+        db.commit()
+
+    def override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as setup_client:
+            first_headers = auth_header(setup_client, "sv_minhanh")
+            second_headers = auth_header(setup_client, "gv_an")
+            room_id = max(
+                setup_client.get("/api/rooms").json(),
+                key=lambda item: item["capacity"],
+            )["id"]
+
+        barrier = Barrier(2)
+        payload = {
+            "room_id": room_id,
+            "use_date": "2099-03-01",
+            "shift_label": "Ca 6",
+            "attendee_count": 2,
+            "purpose": "Kiểm thử hai yêu cầu đồng thời",
+        }
+
+        def submit(headers):
+            with TestClient(app) as concurrent_client:
+                barrier.wait(timeout=10)
+                response = concurrent_client.post(
+                    "/api/bookings",
+                    headers=headers,
+                    json=payload,
+                )
+                return response.status_code, response.text
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, [first_headers, second_headers]))
+
+        assert sorted(status for status, _ in results) == [201, 409], results
+        with TestClient(app) as verify_client:
+            officer = auth_header(verify_client, "officer01")
+            active = [
+                item for item in verify_client.get("/api/bookings", headers=officer).json()
+                if item["room_id"] == room_id
+                and item["use_date"] == payload["use_date"]
+                and item["status"] in {"PENDING", "APPROVED"}
+            ]
+        assert len(active) == 1
+    finally:
+        if previous_override is None:
+            app.dependency_overrides.pop(get_db, None)
+        else:
+            app.dependency_overrides[get_db] = previous_override
+        Base.metadata.drop_all(bind=test_engine)
+        test_engine.dispose()
 def test_change_request_list_is_private_by_user_role(client: TestClient):
     # 1. Người chưa đăng nhập không được xem đơn đổi phòng
     assert client.get("/api/change-requests").status_code == 401

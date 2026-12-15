@@ -35,11 +35,10 @@ from auth import (
     User,
     ensure_demo_users,
     get_current_user,
-    get_optional_user,
     require_role,
     write_audit_log,
 )
-from database import get_db
+from database import get_db, lock_row_for_update
 from excel_service import DEFAULT_SHIFT_TIMES, parse_shift
 from models import (
     AuditLog,
@@ -198,6 +197,7 @@ def lookup_available_rooms(
     shift: Optional[int] = Query(default=None, ge=1, le=9),
     start_time: Optional[str] = Query(default=None),
     end_time: Optional[str] = Query(default=None),
+    use_date: Optional[str] = Query(default=None),
     building: Optional[str] = Query(default=None),
     min_capacity: int = Query(default=1, ge=1),
     room_type: Optional[str] = Query(default=None),
@@ -206,6 +206,17 @@ def lookup_available_rooms(
     only_free: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
+    selected_date: Optional[date] = None
+    if use_date is not None:
+        try:
+            selected_date = date.fromisoformat(use_date)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Ngày tra cứu phải có dạng YYYY-MM-DD")
+        if selected_date.isoformat() != use_date or selected_date < date.today():
+            raise HTTPException(status_code=422, detail="Ngày tra cứu phải hợp lệ và không ở quá khứ")
+        if selected_date.isoweekday() != weekday:
+            raise HTTPException(status_code=422, detail="Ngày tra cứu không khớp với thứ đã chọn")
+
     if start_time is not None or end_time is not None:
         try:
             q_start = time.fromisoformat(start_time or "")
@@ -238,6 +249,28 @@ def lookup_available_rooms(
         .filter(TimetableSession.weekday == weekday, TimetableSession.room_id.isnot(None))
         .all()
     )
+    booking_query = db.query(RoomBooking).filter(
+        RoomBooking.status.in_(["PENDING", "APPROVED"])
+    )
+    if use_date is not None:
+        booking_query = booking_query.filter(RoomBooking.use_date == use_date)
+    active_bookings_by_room: dict[int, list[tuple[RoomBooking, time, time]]] = {}
+    for booking in booking_query.all():
+        try:
+            booking_date = date.fromisoformat(booking.use_date)
+            booking_start, booking_end = map(time.fromisoformat, parse_shift(booking.shift_label))
+        except ValueError:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Đơn đặt phòng #{booking.id} có ngày hoặc ca không hợp lệ",
+            )
+        if booking_date < date.today():
+            continue
+        if selected_date is None and booking_date.isoweekday() != weekday:
+            continue
+        active_bookings_by_room.setdefault(booking.room_id, []).append(
+            (booking, booking_start, booking_end)
+        )
 
     req_eq = parse_equipment(equipment)
     items: list[dict[str, Any]] = []
@@ -260,7 +293,25 @@ def lookup_available_rooms(
             ),
             None,
         )
-        is_free = occupying is None
+        room_bookings = active_bookings_by_room.get(r.id, [])
+        occupying_booking = next(
+            (
+                f"Đơn đặt phòng #{booking.id} ({booking.shift_label})"
+                for booking, booking_start, booking_end in room_bookings
+                if times_overlap(q_start, q_end, booking_start, booking_end)
+            ),
+            None,
+        )
+        busy_shifts.extend(
+            number
+            for number, _, _, start, end in STANDARD_SHIFTS
+            if any(
+                times_overlap(start, end, booking_start, booking_end)
+                for _, booking_start, booking_end in room_bookings
+            )
+            and number not in busy_shifts
+        )
+        is_free = occupying is None and occupying_booking is None
         if only_free and not is_free:
             continue
 
@@ -277,13 +328,17 @@ def lookup_available_rooms(
                 "notes": r.notes or "",
                 "is_available": is_free,
                 "occupying_class": occupying,
+                "occupying_booking": occupying_booking,
                 "busy_shifts": busy_shifts,
+                "availability_date": use_date,
+                "availability_shift": shift,
             }
         )
 
     return {
         "weekday": weekday,
         "weekday_label": WEEKDAY_LABELS.get(weekday, ""),
+        "use_date": use_date,
         "start_time": q_start.strftime("%H:%M:%S"),
         "end_time": q_end.strftime("%H:%M:%S"),
         "total": len(items),
@@ -584,7 +639,6 @@ class ChangeRequestCreate(BaseModel):
 class ReviewDecision(BaseModel):
     action: str = Field(pattern="^(APPROVE|REJECT)$")
     reject_reason: Optional[str] = None
-    allow_overload: bool = False
 
 
 @ops_router.get("/change-requests", summary="Danh sách đơn xin đổi phòng")
@@ -773,6 +827,11 @@ def review_change_request(
     req = db.query(RoomChangeRequest).filter(RoomChangeRequest.id == req_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy đơn xin đổi phòng")
+    new_room = (
+        lock_row_for_update(db, Room, req.requested_room_id)
+        if body.action == "APPROVE"
+        else db.query(Room).filter(Room.id == req.requested_room_id).first()
+    )
     # Claim the decision in this transaction; failed validation rolls it back.
     claimed = db.query(RoomChangeRequest).filter_by(id=req_id, status="PENDING").update(
         {RoomChangeRequest.status: "APPROVED" if body.action == "APPROVE" else "REJECTED"}
@@ -783,7 +842,6 @@ def review_change_request(
     session = db.query(TimetableSession).filter(TimetableSession.id == req.session_id).first()
     course = db.query(CourseClass).filter(CourseClass.id == session.class_id).first() if session else None
     old_room = db.query(Room).filter(Room.id == req.old_room_id).first() if req.old_room_id else None
-    new_room = db.query(Room).filter(Room.id == req.requested_room_id).first()
 
     if body.action == "REJECT":
         if not body.reject_reason or not body.reject_reason.strip():
@@ -853,11 +911,11 @@ def review_change_request(
     hard_v = [v for v in violations if v.code in hard_codes]
     if hard_v:
         raise HTTPException(status_code=409, detail=hard_v[0].message)
-    if violations and not body.allow_overload:
-        # Cho phép duyệt nếu chỉ khác loại phòng/thiết bị nhẹ? Nếu quá tải sức chứa báo rõ
-        cap_v = [v for v in violations if v.code == ViolationCode.ROOM_CAPACITY]
-        if cap_v:
-            raise HTTPException(status_code=409, detail=cap_v[0].message)
+    if violations:
+        raise HTTPException(status_code=409, detail=violations[0].message)
+    check_timetable_room_booking_conflict(
+        db, new_room.id, session.weekday, session.start_time, session.end_time
+    )
 
     old_code = old_room.room_code if old_room else "Chưa gán"
     moved = db.query(TimetableSession).filter_by(id=session.id, room_id=req.old_room_id).update(
@@ -981,24 +1039,56 @@ def check_booking_slot(db: Session, room_id: int, use_date: str, shift_label: st
             raise HTTPException(status_code=409, detail="Phòng đã có lượt đặt trùng giờ")
 
 
+def check_timetable_room_booking_conflict(
+    db: Session,
+    room_id: int,
+    weekday: int,
+    start_time: time,
+    end_time: time,
+) -> None:
+    reservations = db.query(RoomBooking).filter(
+        RoomBooking.room_id == room_id,
+        RoomBooking.status.in_(["PENDING", "APPROVED"]),
+    )
+    for reservation in reservations:
+        try:
+            use_date = date.fromisoformat(reservation.use_date)
+            booking_start, booking_end = map(
+                time.fromisoformat, parse_shift(reservation.shift_label)
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=409,
+                detail="Phòng có lượt đặt chưa xác định được ngày hoặc giờ",
+            )
+        if use_date < date.today():
+            continue
+        if (
+            use_date.isoweekday() == weekday
+            and times_overlap(start_time, end_time, booking_start, booking_end)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Phòng đã được đặt ngày {use_date.isoformat()} trong khung giờ này",
+            )
+
+
 @ops_router.post("/bookings", status_code=status.HTTP_201_CREATED, summary="Gửi yêu cầu đặt/mượn phòng")
 def create_booking(
     body: RoomBookingCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    check_final_closure(db)
-    room = db.query(Room).filter(Room.id == body.room_id).first()
+    room = lock_row_for_update(db, Room, body.room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Không tìm thấy phòng học")
+    check_final_closure(db)
     if body.attendee_count > room.capacity:
         raise HTTPException(
             status_code=409,
             detail=f"Số người ({body.attendee_count}) vượt quá sức chứa phòng {room.room_code} ({room.capacity})",
         )
 
-    # Serialize slot checks for this room, including on SQLite without FOR UPDATE.
-    db.query(Room).filter_by(id=room.id).update({Room.capacity: Room.capacity})
     check_booking_slot(db, room.id, body.use_date, body.shift_label)
 
     booking = RoomBooking(
@@ -1038,6 +1128,7 @@ def cancel_booking(
         raise HTTPException(status_code=404, detail="Không tìm thấy lượt đặt phòng")
     if current_user.role not in (ROLE_ADMIN, ROLE_OFFICER) and booking.requester_username != current_user.username:
         raise HTTPException(status_code=403, detail="Bạn không có quyền hủy lượt đặt phòng này")
+    lock_row_for_update(db, Room, booking.room_id)
     finish_pending_booking(db, booking.id, "CANCELLED")
     write_audit_log(db, current_user, action="CANCEL_BOOKING", target=f"Booking #{booking.id}",
                     old_value="PENDING", new_value="CANCELLED")
@@ -1055,9 +1146,12 @@ def review_booking(
     booking = db.query(RoomBooking).filter(RoomBooking.id == booking_id).first()
     if not booking:
         raise HTTPException(status_code=404, detail="Không tìm thấy lượt đặt phòng")
-    room = db.query(Room).filter(Room.id == booking.room_id).first()
+    room = lock_row_for_update(db, Room, booking.room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phòng học")
     if body.action == "APPROVE":
         check_final_closure(db)
+        db.refresh(booking)
     finish_pending_booking(db, booking.id, "APPROVED" if body.action == "APPROVE" else "REJECTED")
     if body.action == "APPROVE":
         check_booking_slot(db, booking.room_id, booking.use_date, booking.shift_label, booking.id)
@@ -1482,12 +1576,7 @@ def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
 def trigger_demo_seed(
     reset: bool = Query(default=False, description="true = làm mới lại dữ liệu mẫu ban đầu"),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    if reset and (not current_user or current_user.role not in (ROLE_ADMIN, ROLE_OFFICER)):
-        raise HTTPException(
-            status_code=403,
-            detail="Chỉ Admin hoặc Cán bộ Đào tạo mới được làm mới toàn bộ dữ liệu mẫu",
-        )
     info = seed_demo_dataset(db, reset=reset)
     return {"message": "Đã đồng bộ dữ liệu mẫu thành công", **info}

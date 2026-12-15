@@ -4,7 +4,7 @@ Phụ trách: Phan Quang Hoàng · Mã nguồn: `backend/allocation/`
 
 ## 1. Đối tượng
 - **Buổi học cần xếp** = một dòng `timetable_sessions` chưa có `room_id`, kèm thông tin lớp (`course_classes`).
-- **Booking cố định** = các buổi ngoài nhóm đang xếp. Buổi đã có phòng giữ cả phòng và lịch giảng viên; buổi chưa có phòng chỉ giữ lịch giảng viên.
+- **Booking cố định** = các buổi ngoài nhóm đang xếp và các đơn đặt phòng `PENDING`/`APPROVED` còn hiệu lực. Buổi đã có phòng giữ phòng và lịch giảng viên; đơn đặt phòng giữ phòng theo ngày, thứ và khung giờ.
 
 ## 2. Ràng buộc cứng (hàm duy nhất `validate_assignment`)
 | Mã | Quy tắc |
@@ -17,6 +17,12 @@ Phụ trách: Phan Quang Hoàng · Mã nguồn: `backend/allocation/`
 | `LECTURER_TIME_CONFLICT` | cùng giảng viên, cùng thứ, giờ giao nhau. Bỏ qua nếu chưa có dữ liệu giảng viên |
 
 Đổi phòng thủ công gọi cùng hàm với `ignore_session_id` = buổi đang sửa.
+
+Sức chứa là giới hạn cứng trên mọi luồng; không hỗ trợ ghi đè quá tải. Không thể giảm sức chứa phòng thấp hơn sĩ số lớp đang được xếp hoặc số người của đơn đặt còn hiệu lực; cũng không thể đổi loại phòng/bỏ thiết bị khiến lớp đã xếp không còn phù hợp. Đơn đặt `PENDING` giữ slot cho đến khi được xử lý; nếu được duyệt, slot tiếp tục bị giữ đến hết khung giờ, còn từ chối/hủy sẽ giải phóng chỗ.
+
+Tạo/sửa buổi học, sửa lớp đã có lịch và import thời khóa biểu đều kiểm tra lại các ràng buộc bằng cùng logic phân phòng. Import kiểm tra cả xung đột giữa các dòng trong cùng file và rollback toàn bộ nếu có lỗi.
+
+Các luồng đặt phòng và gán lịch khóa bản ghi phòng trong giao dịch trước khi kiểm tra slot. SQLite dùng giao dịch ghi sớm; các cơ sở dữ liệu hỗ trợ row lock dùng `FOR UPDATE`. Kiểm thử tích hợp xác nhận hai yêu cầu đồng thời cùng slot chỉ có một yêu cầu thành công.
 
 ## 3. Thuật toán
 1. Tách các buổi dữ liệu không hợp lệ vào `invalid` (không làm hỏng cả lượt).
@@ -37,6 +43,7 @@ Giới hạn: tham lam nên không đảm bảo tối ưu toàn cục; có thể
   → `{ applied, summary, assigned[], unassigned[], invalid[] }`. `apply=false` chỉ xem trước.
 - `POST /api/allocation/validate` body `{ "session_id", "room_id" }` → `{ valid, violations[] }`.
 
-## 6. Việc cần phối hợp
-- **Đặng (API):** các endpoint tạo/sửa/import buổi học trong `main.py` đang lặp lại logic kiểm tra 3 lần; nên thay bằng `validate_assignment`.
-- **Hải (QA):** chạy `cd backend && pytest`; thêm dữ liệu thực nghiệm để tối ưu.
+## 6. Kiểm thử và giới hạn
+- Unit tests kiểm tra sức chứa đúng biên, thiếu một chỗ, loại phòng, thiết bị và giao nhau của khoảng giờ.
+- API integration tests kiểm tra đặt phòng đồng thời, đơn `PENDING` giữ slot, giới hạn đầu vào và xung đột giữa booking với lịch học.
+- Greedy Best-fit là heuristic: phù hợp quy mô hiện tại nhưng không đảm bảo nghiệm tối ưu toàn cục; chỉ cân nhắc thuật toán tối ưu khác nếu dữ liệu kiểm thử cho thấy cần thiết.

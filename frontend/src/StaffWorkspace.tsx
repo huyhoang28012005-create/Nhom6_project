@@ -414,7 +414,6 @@ function AssignTab({
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
   const [onlyFreeFilter, setOnlyFreeFilter] = useState<boolean>(true);
   const [savingManual, setSavingManual] = useState(false);
-  const [overloadConfirm, setOverloadConfirm] = useState<{ room: RoomItem; diff: number } | null>(null);
 
   // null means all pending sessions; an empty selection must never mean "all".
   const [selection, setSelection] = useState<number[] | null>(null);
@@ -458,20 +457,15 @@ function AssignTab({
   const openManualModal = (s: EnrichedSession) => {
     setEditing(s);
     setSelectedRoomId(s.room_id ? String(s.room_id) : "");
-    setOverloadConfirm(null);
   };
 
-  const submitManualChange = async (forceOverload = false) => {
+  const submitManualChange = async () => {
     if (!editing) return;
     const newRoomId = selectedRoomId ? Number(selectedRoomId) : null;
     const targetRoom = rooms.find((r) => r.id === newRoomId) || null;
 
-    // Kiểm tra cảnh báo quá tải sức chứa màu vàng (BR-02 / OFF-06) trước khi lưu
-    if (targetRoom && editing.student_count > targetRoom.capacity && !forceOverload) {
-      setOverloadConfirm({
-        room: targetRoom,
-        diff: editing.student_count - targetRoom.capacity,
-      });
+    if (targetRoom && editing.student_count > targetRoom.capacity) {
+      flash("r", `Phòng ${targetRoom.room_code} không đủ chỗ cho lớp ${editing.class_code}.`);
       return;
     }
 
@@ -483,7 +477,7 @@ function AssignTab({
 
     setSavingManual(true);
     try {
-      await apiFetch(`/api/timetable/sessions/${editing.id}?allow_overload=${forceOverload ? "true" : "false"}`, {
+      await apiFetch(`/api/timetable/sessions/${editing.id}`, {
         method: "PUT",
         body: JSON.stringify({
           class_id: editing.class_id,
@@ -495,13 +489,7 @@ function AssignTab({
       });
       await onReload();
       setEditing(null);
-      setOverloadConfirm(null);
-      flash(
-        forceOverload ? "a" : "g",
-        forceOverload
-          ? `Đã lưu phòng ${targetRoom?.room_code} kèm cờ cảnh báo quá tải sức chứa (BR-02)`
-          : `Đã cập nhật phòng ${targetRoom ? targetRoom.room_code : "Chờ xếp"} cho lớp ${editing.class_code}`,
-      );
+      flash("g", `Đã cập nhật phòng ${targetRoom ? targetRoom.room_code : "Chờ xếp"} cho lớp ${editing.class_code}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể đổi phòng (Xung đột BR-01)");
     } finally {
@@ -792,12 +780,11 @@ function AssignTab({
                   value={selectedRoomId}
                   onChange={(e) => {
                     setSelectedRoomId(e.target.value);
-                    setOverloadConfirm(null);
                   }}
                 >
                   <option value="">— Bỏ gán phòng (Đưa về Chờ xếp phòng) —</option>
                   {candidateRooms.map((r) => (
-                    <option key={r.id} value={r.id}>
+                    <option key={r.id} value={r.id} disabled={r.capacity < editing.student_count}>
                       {r.room_code} ({r.building}) · {r.capacity} chỗ · {roomTypeLabel(r.room_type)}
                       {r.capacity < editing.student_count ? " ⚠️ Quá tải sĩ số" : ""}
                     </option>
@@ -805,31 +792,11 @@ function AssignTab({
                 </select>
               </Field>
 
-              {overloadConfirm && (
-                <div className="rounded-xl border border-amber-400 bg-amber-50 p-3.5 text-sm text-amber-950 space-y-2">
-                  <p className="font-bold">
-                    ⚠️ Cảnh báo quá tải sức chứa (BR-02 / OFF-06):
-                  </p>
-                  <p>
-                    Sĩ số lớp (<b>{editing.student_count} SV</b>) vượt quá sức chứa phòng{" "}
-                    <b>{overloadConfirm.room.room_code}</b> (<b>{overloadConfirm.room.capacity} chỗ</b>) — thiếu{" "}
-                    <b>{overloadConfirm.diff} chỗ ngồi</b>. Bạn có chắc chắn vẫn muốn gán phòng này không?
-                  </p>
-                  <Btn
-                    loading={savingManual}
-                    onClick={() => submitManualChange(true)}
-                    className="!bg-amber !text-ink hover:!bg-amber/90"
-                  >
-                    Xác nhận vẫn lưu kèm cờ cảnh báo vàng
-                  </Btn>
-                </div>
-              )}
-
               <div className="flex justify-end gap-2 pt-2">
                 <Btn v="s" onClick={() => setEditing(null)}>
                   Hủy
                 </Btn>
-                <Btn loading={savingManual} disabled={finalClosed} onClick={() => submitManualChange(false)}>
+                <Btn loading={savingManual} disabled={finalClosed} onClick={submitManualChange}>
                   Lưu thay đổi
                 </Btn>
               </div>
@@ -878,16 +845,11 @@ function ApproveTab({
 
   const handleReview = async (item: ChangeRequestItem, action: "APPROVE" | "REJECT", reason?: string) => {
     if (!online) return;
-    const shortage = item.student_count - item.requested_room_capacity;
-    const needsOverride = action === "APPROVE" && shortage > 0;
-    if (needsOverride && !window.confirm(
-      `Phòng ${item.requested_room_code} thiếu ${shortage} ghế cho lớp ${item.class_code}. Vẫn duyệt đổi phòng?`
-    )) return;
     setBusyId(item.id);
     try {
       await apiFetch(`/api/change-requests/${item.id}/review`, {
         method: "POST",
-        body: JSON.stringify({ action, reject_reason: reason, allow_overload: needsOverride }),
+        body: JSON.stringify({ action, reject_reason: reason }),
       });
       await loadData();
       await onReload();
@@ -995,9 +957,10 @@ function ApproveTab({
                         <Btn
                           className="!h-8 !bg-green-600 !px-3 !text-xs hover:!bg-green-700"
                           loading={busyId === r.id}
+                          disabled={busyId === r.id || r.student_count > r.requested_room_capacity}
                           onClick={() => handleReview(r, "APPROVE")}
                         >
-                          Duyệt
+                          {r.student_count > r.requested_room_capacity ? "Không đủ chỗ" : "Duyệt"}
                         </Btn>
                         <Btn
                           v="s"
@@ -1110,7 +1073,6 @@ function CatalogTab({
   const [cEq, setCEq] = useState("Máy chiếu");
   const [cWd, setCWd] = useState("2");
   const [cShift, setCShift] = useState("1");
-  const [savingClass, setSavingClass] = useState(false);
 
   const loadClasses = async () => {
     if (!online) return;
@@ -1161,15 +1123,12 @@ function CatalogTab({
   };
 
   const addClassAndSession = async () => {
-    if (savingClass) return;
     if (!cCode.trim() || !cName.trim()) {
       flash("a", "Vui lòng nhập Mã lớp và Tên môn học");
       return;
     }
-    const sh = SHIFTS.find((x) => x.n === Number(cShift)) || SHIFTS[0];
-    setSavingClass(true);
     try {
-      const created = await apiFetch<CourseClassItem>("/api/classes/with-session", {
+      const created = await apiFetch<CourseClassItem>("/api/classes", {
         method: "POST",
         body: JSON.stringify({
           class_code: cCode.trim(),
@@ -1178,9 +1137,17 @@ function CatalogTab({
           student_count: Number(cCount) || 40,
           required_room_type: cType,
           required_equipment: cEq.trim() || null,
+        }),
+      });
+      const sh = SHIFTS.find((x) => x.n === Number(cShift)) || SHIFTS[0];
+      await apiFetch("/api/timetable/sessions", {
+        method: "POST",
+        body: JSON.stringify({
+          class_id: created.id,
           weekday: Number(cWd),
           start_time: sh.start,
           end_time: sh.end,
+          room_id: null,
         }),
       });
       setCCode("");
@@ -1190,8 +1157,6 @@ function CatalogTab({
       flash("g", `Đã tạo lớp ${created.class_code} và đưa vào danh sách Chờ xếp phòng!`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể tạo lớp học phần");
-    } finally {
-      setSavingClass(false);
     }
   };
 
@@ -1325,7 +1290,7 @@ function CatalogTab({
               </div>
             </Field>
             <div className="flex items-end">
-              <Btn className="w-full" loading={savingClass} onClick={addClassAndSession}>
+              <Btn className="w-full" onClick={addClassAndSession}>
                 <I n="plus" s={16} />
                 Thêm lớp & buổi học
               </Btn>
@@ -1782,9 +1747,7 @@ export function StaffWorkspace({
     <div className="min-h-screen bg-gradient-to-br from-blue-50/60 to-slate-100 lg:pl-64">
       <aside className="fixed inset-y-0 left-0 hidden w-64 flex-col bg-white p-4 shadow-sm lg:flex">
         <div className="mb-3 flex items-center gap-3 px-2">
-          <div className="grid size-10 place-items-center rounded-xl bg-navy text-white">
-            <I n="grad" />
-          </div>
+          <img src="/logo-vju.webp" alt="Logo Trường Việt Nhật" className="size-10 shrink-0 object-contain" />
           <div>
             <b className="block text-navy leading-tight">CAMS · UniRoom</b>
             <span className="text-[11px] text-mute">{online ? "🟢 Đã kết nối Backend" : "🟠 Figma Preview"}</span>

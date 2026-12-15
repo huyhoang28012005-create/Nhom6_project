@@ -2,13 +2,12 @@ import { useEffect, useState } from "react";
 import {
   ApiError,
   apiFetch,
+  AUTH_SESSION_EXPIRED_EVENT,
   checkBackendAlive,
   clearAuthSession,
   FALLBACK_ROOMS,
   FALLBACK_SESSIONS,
-  FALLBACK_USERS,
   getStoredToken,
-  getStoredUser,
   saveAuthSession,
   type AuthUser,
   type BookingItem,
@@ -29,7 +28,23 @@ const DAYS = [
   { v: 4, l: "Thứ 5" },
   { v: 5, l: "Thứ 6" },
   { v: 6, l: "Thứ 7" },
+  { v: 7, l: "Chủ nhật" },
 ];
+
+const BOOKING_SHIFTS: Record<number, string> = {
+  1: "Ca 1 · 07:00",
+  2: "Ca 2 · 09:45",
+  3: "Ca 3 · 13:00",
+  4: "Ca 4 · 15:45",
+  5: "Ca 5 · 18:15",
+  6: "Ca 6 · 20:20",
+};
+
+const localToday = () => new Date().toLocaleDateString("sv-SE");
+const isoWeekday = (value: string) => {
+  const [year, month, day] = value.split("-").map(Number);
+  return ((new Date(year, month - 1, day).getDay() + 6) % 7) + 1;
+};
 
 const inpL =
   "h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none transition focus:border-[#B08D57] focus:ring-2 focus:ring-[#B08D57]/25";
@@ -37,14 +52,19 @@ const inpL =
 /* ==================== 1. CỔNG ĐĂNG NHẬP 4 VAI TRÒ & TRA CỨU NHANH MSSV (STU-01) ==================== */
 function LoginScreen({
   online,
+  authChecking,
+  authNotice,
+  onRetryConnection,
   onAuthenticated,
 }: {
   online: boolean;
+  authChecking: boolean;
+  authNotice: string;
+  onRetryConnection: () => void;
   onAuthenticated: (user: AuthUser) => void;
 }) {
-  const [selectedRole, setSelectedRole] = useState<Role>("STUDENT");
-  const [username, setUsername] = useState("sv_minhanh");
-  const [password, setPassword] = useState("123");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState("");
 
@@ -57,35 +77,19 @@ function LoginScreen({
     sessions: EnrichedSession[];
   } | null>(null);
 
-  const demoMap: Record<Role, { label: string; user: string }> = {
-    STUDENT: { label: "Sinh viên", user: "sv_minhanh" },
-    LECTURER: { label: "Giảng viên", user: "gv_an" },
-    OFFICER: { label: "Cán bộ Đào tạo", user: "officer01" },
-    ADMIN: { label: "Quản trị viên", user: "admin" },
-  };
-
-  const selectRolePreset = (r: Role) => {
-    setSelectedRole(r);
-    setUsername(demoMap[r].user);
-    setPassword("123");
-    setErrMsg("");
-  };
-
   const doLogin = async (uName: string, pw: string) => {
     setErrMsg("");
     setLoading(true);
     try {
       if (!online) {
-        const fb = FALLBACK_USERS[uName] || FALLBACK_USERS[demoMap[selectedRole].user];
-        saveAuthSession("figma-preview-token", fb);
-        onAuthenticated(fb);
+        setErrMsg("Không thể đăng nhập khi máy chủ chưa kết nối. Hãy thử kết nối lại.");
         return;
       }
       const res = await apiFetch<{ access_token: string; user: AuthUser }>("/api/auth/login", {
         method: "POST",
         body: JSON.stringify({ username: uName.trim(), password: pw }),
       });
-      saveAuthSession(res.access_token, res.user);
+      saveAuthSession(res.access_token);
       onAuthenticated(res.user);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "Đăng nhập thất bại");
@@ -126,14 +130,27 @@ function LoginScreen({
 
       <div className="relative z-10 flex min-w-0 items-center justify-center p-4 sm:p-6 lg:bg-[#FAF7F2] lg:p-7 lg:shadow-2xl">
         <div className="w-full max-w-[420px] rounded-3xl bg-[#FAF7F2] p-6 shadow-[0_10px_40px_rgba(30,58,138,.15)] lg:max-w-none lg:rounded-none lg:p-0 lg:shadow-none">
-          <div className="mx-auto grid size-14 place-items-center rounded-full bg-[#0F172A] text-white">
-            <I n="grad" s={26} />
-          </div>
+          <img src="/logo-vju.webp" alt="Logo Trường Việt Nhật" className="mx-auto size-16 object-contain" />
           <h1 className="mt-3 text-center font-serif text-[28px] font-semibold leading-tight">Phòng học ĐHQG · CAMS</h1>
           <div className="mx-auto mt-2.5 h-px w-12 bg-[#B08D57]" />
           <p className="mt-2 text-center text-xs text-mute">
-            Hệ thống Quản lý Xếp phòng Tự động & Phân quyền RBAC 04 Vai trò
+            Hệ thống Quản lý Xếp phòng Tự động
           </p>
+
+          {authChecking && (
+            <p role="status" className="mt-4 rounded-lg bg-blue-50 p-2.5 text-xs text-blue-800">
+              Đang kiểm tra kết nối và phiên đăng nhập…
+            </p>
+          )}
+          {authNotice && <p role="alert" className="mt-4 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800">{authNotice}</p>}
+          {!online && !authChecking && (
+            <div className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-900">
+              <span>Máy chủ chưa kết nối; đăng nhập đang tạm khóa.</span>
+              <button type="button" className="shrink-0 font-semibold underline" onClick={onRetryConnection}>
+                Thử lại
+              </button>
+            </div>
+          )}
 
           <form
             onSubmit={(e) => {
@@ -142,33 +159,13 @@ function LoginScreen({
             }}
             className="mt-4 space-y-3"
           >
-            <div>
-              <p className="text-xs font-semibold text-ink">Chọn vai trò (1-chạm điền tài khoản mẫu):</p>
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                {(Object.keys(demoMap) as Role[]).map((r) => (
-                  <button
-                    type="button"
-                    key={r}
-                    onClick={() => selectRolePreset(r)}
-                    className={`min-h-10 rounded-lg border-2 px-2 text-xs font-semibold transition ${
-                      selectedRole === r
-                        ? "border-[#1D4ED8] bg-[#1D4ED8] text-white"
-                        : "border-slate-200 bg-[#F1F5F9] text-[#475569] hover:bg-slate-200"
-                    }`}
-                  >
-                    {demoMap[r].label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <Field label="Tài khoản / Email / MSSV">
               <input
                 type="text"
                 className={inpL}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="sv_minhanh / officer01 / gv_an / admin"
+                placeholder="Nhập tài khoản hoặc email"
                 required
               />
             </Field>
@@ -178,14 +175,14 @@ function LoginScreen({
                 className={inpL}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
+                placeholder="Nhập mật khẩu"
                 required
               />
             </Field>
 
             {errMsg && <p className="rounded-lg bg-red-50 p-2.5 text-xs font-semibold text-red-600">{errMsg}</p>}
 
-            <Btn type="submit" className="w-full" loading={loading}>
+            <Btn type="submit" className="w-full" loading={loading} disabled={loading || authChecking || !online}>
               <I n="out" s={18} />
               Đăng nhập hệ thống
             </Btn>
@@ -210,12 +207,17 @@ function LoginScreen({
       </div>
 
       <div className="relative z-10 hidden flex-col justify-end p-12 lg:flex">
-        <div className="mb-3 flex gap-2">
-          <Chip t={online ? "g" : "y"}>{online ? "Backend Online" : "Figma Preview Mode"}</Chip>
-          <Chip t="b">Greedy Best-fit Engine</Chip>
+        <div className="mb-4 flex items-center gap-3">
+          <span className="h-px w-10 bg-[#B08D57]" />
+          <span className="text-xs font-semibold uppercase tracking-[0.2em] text-white/85">
+            Cổng thông tin học tập
+          </span>
         </div>
         <p className="max-w-lg font-serif text-3xl font-medium leading-snug text-white">
-          Tìm phòng, xếp thời khóa biểu tự động và theo dõi lịch học ở một nơi.
+          Quản lý không gian học tập một cách khoa học.
+        </p>
+        <p className="mt-3 max-w-lg text-sm leading-6 text-white/80">
+          Tra cứu thời khóa biểu, tìm phòng phù hợp và theo dõi lịch học trên một nền tảng thống nhất.
         </p>
       </div>
 
@@ -567,7 +569,11 @@ function SearchRoomsView({
   userRole: Role;
   onPickRoom: (r: RoomItem, mode: "detail" | "book") => void;
 }) {
-  const [weekday, setWeekday] = useState(1);
+  const today = localToday();
+  const useSpecificDate = userRole !== "LECTURER";
+  const [useDate, setUseDate] = useState(today);
+  const [weekday, setWeekday] = useState(isoWeekday(today));
+  const lookupWeekday = useSpecificDate ? isoWeekday(useDate) : weekday;
   const [shift, setShift] = useState(1);
   const [building, setBuilding] = useState("Tất cả");
   const [minCap, setMinCap] = useState(10);
@@ -583,11 +589,12 @@ function SearchRoomsView({
     const controller = new AbortController();
     setSearchState("loading");
     const params = new URLSearchParams({
-      weekday: String(weekday),
+      weekday: String(lookupWeekday),
       shift: String(shift),
       min_capacity: String(minCap || 1),
       only_free: String(onlyFree),
     });
+    if (useSpecificDate) params.set("use_date", useDate);
     if (building !== "Tất cả") params.set("building", building);
     if (roomType !== "Tất cả") params.set("room_type", roomType);
     if (q.trim()) params.set("q", q.trim());
@@ -602,15 +609,17 @@ function SearchRoomsView({
         if (!controller.signal.aborted) setSearchState("error");
       });
     return () => controller.abort();
-  }, [online, weekday, shift, building, minCap, roomType, onlyFree, q, retry]);
+  }, [online, lookupWeekday, useSpecificDate, useDate, shift, building, minCap, roomType, onlyFree, q, retry]);
 
   const filtered = online
     ? rooms
     : FALLBACK_ROOMS.map((room) => {
-        const sessions = FALLBACK_SESSIONS.filter((s) => s.room_id === room.id && s.weekday === weekday);
+        const sessions = FALLBACK_SESSIONS.filter((s) => s.room_id === room.id && s.weekday === lookupWeekday);
         const occupying = sessions.find((s) => s.shift === shift);
         return { ...room, is_available: !occupying, occupying_class: occupying?.class_code,
-          busy_shifts: sessions.flatMap((s) => s.shift === null ? [] : [s.shift]) };
+          busy_shifts: sessions.flatMap((s) => s.shift === null ? [] : [s.shift]),
+          availability_date: useSpecificDate ? useDate : undefined,
+          availability_shift: shift };
       }).filter((room) =>
         room.capacity >= minCap &&
         (building === "Tất cả" || room.building === building) &&
@@ -625,7 +634,7 @@ function SearchRoomsView({
         <h1 className="text-2xl font-bold sm:text-[28px]">Tra cứu phòng học còn trống</h1>
         <p className="text-xs text-mute">
           {userRole === "STUDENT"
-            ? "Tra cứu phòng học không có lớp trong từng ca để tự học, ôn bài hoặc họp nhóm (STU-02)"
+            ? "Tra cứu phòng không có lớp hoặc đơn đặt trong ngày cần sử dụng (STU-02)"
             : "Tra cứu phòng trống theo Thứ & Ca để dạy bù hoặc gửi đơn xin đổi phòng (LEC-02)"}
         </p>
       </div>
@@ -633,15 +642,29 @@ function SearchRoomsView({
       <div className="grid gap-6 lg:grid-cols-[270px_1fr]">
         <Card className="space-y-3.5 self-start !p-5">
           <h2 className="font-semibold">Bộ lọc thông minh</h2>
-          <Field label="Thứ trong tuần">
-            <select className={inp} value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
-              {DAYS.map((d) => (
-                <option key={d.v} value={d.v}>
-                  {d.l}
-                </option>
-              ))}
-            </select>
-          </Field>
+          {useSpecificDate ? (
+            <Field label="Ngày cần sử dụng">
+              <input
+                type="date"
+                min={today}
+                className={inp}
+                value={useDate}
+                onChange={(e) => {
+                  if (e.target.value) setUseDate(e.target.value);
+                }}
+              />
+            </Field>
+          ) : (
+            <Field label="Thứ trong tuần">
+              <select className={inp} value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+                {DAYS.map((d) => (
+                  <option key={d.v} value={d.v}>
+                    {d.l}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label="Ca học kiểm tra">
             <select className={inp} value={shift} onChange={(e) => setShift(Number(e.target.value))}>
               <option value={1}>Ca 1 (07:00 – 09:30)</option>
@@ -700,7 +723,9 @@ function SearchRoomsView({
                     <div className="relative">
                       <Photo src={roomImageByType(r.room_type)} c="aspect-video w-full" />
                       <span className="absolute left-3 top-3">
-                        <Chip t={free ? "g" : "r"}>{free ? "Đang trống" : `Bận (${r.occupying_class || "Có lớp"})`}</Chip>
+                        <Chip t={free ? "g" : "r"}>
+                          {free ? "Đang trống" : `Bận (${r.occupying_class || r.occupying_booking || "Có lịch/đơn đặt"})`}
+                        </Chip>
                       </span>
                     </div>
                     <div className="space-y-2 p-4">
@@ -746,6 +771,9 @@ function RoomDetailView({
   onBook: () => void;
 }) {
   const busy = room.busy_shifts || [];
+  const availabilityDay = room.availability_date
+    ? new Date(`${room.availability_date}T00:00:00`).toLocaleDateString("vi-VN")
+    : "theo thứ đã chọn";
   return (
     <div className="space-y-5">
       <Btn v="g" onClick={onBack}>
@@ -757,7 +785,7 @@ function RoomDetailView({
         </div>
         <Card className="space-y-3 self-start">
           <Chip t={room.is_available !== false ? "g" : "r"}>
-            {room.is_available !== false ? "Đang còn trống" : "Đang có lớp học"}
+            {room.is_available !== false ? "Đang còn trống" : "Đã có lịch hoặc đơn đặt"}
           </Chip>
           <h1 className="text-2xl font-bold text-navy">Phòng {room.room_code}</h1>
           <p className="text-sm text-mute">
@@ -780,7 +808,9 @@ function RoomDetailView({
         </Card>
       </div>
       <Card>
-        <h2 className="mb-3 text-lg font-semibold">Trạng thái sử dụng theo 6 Ca tiêu chuẩn trong ngày</h2>
+        <h2 className="mb-3 text-lg font-semibold">
+          Trạng thái sử dụng theo 6 ca tiêu chuẩn · {availabilityDay}
+        </h2>
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
           {[1, 2, 3, 4, 5, 6].map((c) => (
             <div
@@ -825,15 +855,20 @@ function ActionFormView({
   const [err, setErr] = useState("");
 
   // Chế độ Sinh viên: Mượn phòng học nhóm / thảo luận
-  const today = new Date().toLocaleDateString("sv-SE");
-  const [useDate, setUseDate] = useState(today);
-  const [shiftLabel, setShiftLabel] = useState("Ca 3 · 13:00");
+  const today = localToday();
+  const [useDate, setUseDate] = useState(preselectedRoom?.availability_date || today);
+  const [shiftLabel, setShiftLabel] = useState(
+    preselectedRoom?.availability_shift
+      ? BOOKING_SHIFTS[preselectedRoom.availability_shift]
+      : BOOKING_SHIFTS[3],
+  );
   const [count, setCount] = useState("8");
 
   const chosenSession = sessions.find((s) => String(s.id) === sessionId) || sessions[0];
   const suitableRooms = chosenSession
     ? rooms.filter((r) => r.capacity >= chosenSession.student_count && r.id !== chosenSession.room_id)
     : rooms;
+  const bookingRoom = rooms.find((r) => r.id === Number(targetRoomId)) || rooms[0];
 
   const submitLecturerChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -870,8 +905,17 @@ function ActionFormView({
     e.preventDefault();
     setErr("");
     const rId = Number(targetRoomId) || rooms[0]?.id;
+    const attendeeCount = Number(count);
     if (!rId || reason.trim().length < 10) {
       setErr("Vui lòng chọn phòng và nhập mục đích học nhóm tối thiểu 10 ký tự.");
+      return;
+    }
+    if (!Number.isInteger(attendeeCount) || attendeeCount < 1) {
+      setErr("Số thành viên phải là số nguyên lớn hơn 0.");
+      return;
+    }
+    if (bookingRoom && attendeeCount > bookingRoom.capacity) {
+      setErr(`Phòng ${bookingRoom.room_code} chỉ nhận tối đa ${bookingRoom.capacity} người.`);
       return;
     }
     if (!online) {
@@ -979,10 +1023,21 @@ function ActionFormView({
                 <option>Ca 2 · 09:45</option>
                 <option>Ca 3 · 13:00</option>
                 <option>Ca 4 · 15:45</option>
+                <option>Ca 5 · 18:15</option>
+                <option>Ca 6 · 20:20</option>
               </select>
             </Field>
             <Field label="Số thành viên">
-              <input type="number" required min={1} className={inp} value={count} onChange={(e) => setCount(e.target.value)} />
+              <input
+                type="number"
+                required
+                min={1}
+                max={bookingRoom?.capacity}
+                className={inp}
+                value={count}
+                onChange={(e) => setCount(e.target.value)}
+              />
+              {bookingRoom && <span className="text-xs text-mute">Tối đa {bookingRoom.capacity} người cho phòng này.</span>}
             </Field>
           </div>
           <Field label="Mục đích học tập / họp nhóm (ít nhất 10 ký tự)">
@@ -1214,7 +1269,10 @@ function IssueView({
 /* ==================== MAIN APP ROOT ==================== */
 export default function App() {
   const [online, setOnline] = useState(false);
-  const [user, setUser] = useState<AuthUser | null>(() => getStoredUser());
+  const [authChecking, setAuthChecking] = useState(true);
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [authNotice, setAuthNotice] = useState("");
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [page, setPage] = useState("home");
   const [rooms, setRooms] = useState<RoomItem[]>(FALLBACK_ROOMS);
   const [mySessions, setMySessions] = useState<EnrichedSession[]>(FALLBACK_SESSIONS);
@@ -1238,18 +1296,55 @@ export default function App() {
 
   // Kiểm tra kết nối Backend & tính hợp lệ của phiên đăng nhập (RBAC Guard)
   useEffect(() => {
-    checkBackendAlive().then(async (alive) => {
+    let active = true;
+    const restoreSession = async () => {
+      setAuthChecking(true);
+      const alive = await checkBackendAlive();
+      if (!active) return;
       setOnline(alive);
-      if (alive && getStoredToken()) {
-        try {
-          const me = await apiFetch<AuthUser>("/api/auth/me");
-          setUser(me);
-        } catch {
-          clearAuthSession();
-          setUser(null);
-        }
+      if (!alive || !getStoredToken()) {
+        setUser(null);
+        setAuthChecking(false);
+        return;
       }
-    });
+
+      try {
+        const me = await apiFetch<AuthUser>("/api/auth/me");
+        if (active) {
+          setUser(me);
+          setAuthNotice("");
+        }
+      } catch (error) {
+        const invalidSession = error instanceof ApiError && [401, 403].includes(error.status);
+        if (invalidSession) {
+          clearAuthSession();
+        }
+        if (active) {
+          setUser(null);
+          setAuthNotice(
+            invalidSession
+              ? "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại."
+              : "Không thể xác minh phiên đăng nhập. Hãy thử kết nối lại.",
+          );
+        }
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    };
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, [connectionAttempt]);
+
+  useEffect(() => {
+    const handleExpiredSession = () => {
+      setUser(null);
+      setPage("home");
+      setAuthNotice("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+    };
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, handleExpiredSession);
+    return () => window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, handleExpiredSession);
   }, []);
 
   // Chặn truy cập URL quản trị trái phép từ tài khoản Sinh viên/Giảng viên (Security DoD 7.3)
@@ -1292,11 +1387,23 @@ export default function App() {
   const handleLogout = () => {
     clearAuthSession();
     setUser(null);
+    setAuthNotice("");
     setPage("home");
   };
 
   if (!user) {
-    return <LoginScreen online={online} onAuthenticated={(u) => setUser(u)} />;
+    return (
+      <LoginScreen
+        online={online}
+        authChecking={authChecking}
+        authNotice={authNotice}
+        onRetryConnection={() => setConnectionAttempt((attempt) => attempt + 1)}
+        onAuthenticated={(u) => {
+          setAuthNotice("");
+          setUser(u);
+        }}
+      />
+    );
   }
 
   // Phân luồng RBAC nghiêm ngặt: ADMIN và OFFICER vào StaffWorkspace
@@ -1322,9 +1429,7 @@ export default function App() {
     <div className="min-h-screen bg-gradient-to-br from-blue-50/60 to-slate-100 lg:pl-64">
       <aside className="fixed inset-y-0 left-0 hidden w-64 flex-col bg-white p-4 shadow-sm lg:flex">
         <div className="mb-5 flex items-center gap-3 px-2">
-          <div className="grid size-10 place-items-center rounded-xl bg-navy text-white">
-            <I n="grad" />
-          </div>
+          <img src="/logo-vju.webp" alt="Logo Trường Việt Nhật" className="size-10 shrink-0 object-contain" />
           <div>
             <b className="block text-navy leading-tight">CAMS · UniRoom</b>
             <span className="text-[11px] text-mute">{user.role === "LECTURER" ? "Cổng Giảng viên" : "Cổng Sinh viên"}</span>

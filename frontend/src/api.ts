@@ -24,7 +24,10 @@ export interface RoomItem {
   notes?: string | null;
   is_available?: boolean;
   occupying_class?: string | null;
+  occupying_booking?: string | null;
   busy_shifts?: number[];
+  availability_date?: string | null;
+  availability_shift?: number | null;
 }
 
 export interface CourseClassItem {
@@ -225,7 +228,8 @@ function resolveApiRoot(): string {
 export const API_ROOT = resolveApiRoot();
 
 const TOKEN_KEY = "cams_access_token";
-const USER_KEY = "cams_current_user";
+const LEGACY_USER_KEY = "cams_current_user";
+export const AUTH_SESSION_EXPIRED_EVENT = "cams:session-expired";
 
 export function getStoredToken(): string | null {
   try {
@@ -235,19 +239,10 @@ export function getStoredToken(): string | null {
   }
 }
 
-export function getStoredUser(): AuthUser | null {
-  try {
-    const raw = localStorage.getItem(USER_KEY);
-    return raw ? (JSON.parse(raw) as AuthUser) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveAuthSession(token: string, user: AuthUser): void {
+export function saveAuthSession(token: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    localStorage.removeItem(LEGACY_USER_KEY);
   } catch {
     // Ignore storage quota errors in restricted iframes
   }
@@ -256,10 +251,16 @@ export function saveAuthSession(token: string, user: AuthUser): void {
 export function clearAuthSession(): void {
   try {
     localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    localStorage.removeItem(LEGACY_USER_KEY);
   } catch {
     // Ignore
   }
+}
+
+function clearExpiredSession(path: string, token: string | null, status: number): void {
+  if (status !== 401 || !token || path === "/api/auth/login") return;
+  clearAuthSession();
+  window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
 }
 
 export class ApiError extends Error {
@@ -277,7 +278,7 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const token = getStoredToken();
+  const token = path === "/api/auth/login" ? null : getStoredToken();
   const headers = new Headers(options.headers || {});
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
@@ -292,6 +293,7 @@ export async function apiFetch<T>(
   });
 
   if (!res.ok) {
+    clearExpiredSession(path, token, res.status);
     let msg = `Lỗi HTTP ${res.status}`;
     let rowErrors: Array<{ row: number; message: string }> | undefined;
     try {
@@ -333,6 +335,7 @@ export async function downloadFromApi(path: string, fallbackFilename: string): P
 
   const res = await fetch(`${API_ROOT}${path}`, { headers });
   if (!res.ok) {
+    clearExpiredSession(path, token, res.status);
     let msg = `Không thể tải file (${res.status})`;
     try {
       const data = await res.json();
@@ -353,14 +356,6 @@ export async function downloadFromApi(path: string, fallbackFilename: string): P
   link.remove();
   URL.revokeObjectURL(url);
 }
-
-/* ===== Dữ liệu mẫu Fallback khi mở trên Figma Make Cloud (không có Backend local) ===== */
-export const FALLBACK_USERS: Record<string, AuthUser> = {
-  admin: { id: 1, username: "admin", full_name: "Quản trị viên Hệ thống", email: "admin@cams.edu.vn", role: "ADMIN", department: "Trung tâm CNTT", is_active: true },
-  officer01: { id: 2, username: "officer01", full_name: "Lê Thu Trang", email: "daotao@cams.edu.vn", role: "OFFICER", department: "Phòng Đào tạo", is_active: true },
-  gv_an: { id: 3, username: "gv_an", full_name: "TS. Nguyễn Văn An", email: "an.nv@cams.edu.vn", role: "LECTURER", department: "Khoa Công nghệ thông tin", is_active: true },
-  sv_minhanh: { id: 4, username: "sv_minhanh", full_name: "Nguyễn Minh Anh", email: "minhanh@cams.edu.vn", role: "STUDENT", student_code: "21021234", department: "Khoa CNTT · K66-CNTT2", is_active: true },
-};
 
 export const FALLBACK_ROOMS: RoomItem[] = [
   { id: 1, room_code: "A2-305", building: "Tòa A2", floor: 3, capacity: 200, room_type: "hall", equipment: "Máy chiếu, Điều hòa, Micro, Loa, Wi-Fi, Ổ cắm", is_available: true, busy_shifts: [1] },

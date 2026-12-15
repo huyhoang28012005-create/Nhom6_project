@@ -3,7 +3,7 @@ import os
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 # Đọc cấu hình từ file .env nếu có
 load_dotenv()
@@ -75,3 +75,24 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def _begin_sqlite_write_transaction(db: Session):
+    connection = db.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    return connection
+
+
+def lock_row_for_update(db: Session, model, row_id: int):
+    if db.get_bind().dialect.name == "sqlite":
+        _begin_sqlite_write_transaction(db)
+        return db.query(model).filter(model.id == row_id).first()
+    return db.query(model).filter(model.id == row_id).with_for_update().first()
+
+
+def lock_rows_for_update(db: Session, model):
+    if db.get_bind().dialect.name == "sqlite":
+        _begin_sqlite_write_transaction(db)
+        return db.query(model).order_by(model.id).all()
+    return db.query(model).order_by(model.id).with_for_update().all()
