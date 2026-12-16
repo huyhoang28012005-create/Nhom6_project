@@ -1,10 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   apiFetch,
   downloadFromApi,
-  FALLBACK_ROOMS,
-  FALLBACK_SESSIONS,
   type AllocationRunResponse,
   type AuditLogItem,
   type AuthUser,
@@ -57,33 +55,41 @@ function DashboardTab({
 }) {
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [statsError, setStatsError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!online) return;
-    apiFetch<StatsOverview>("/api/stats/overview")
-      .then(setStats)
-      .catch(() => {});
-  }, [online, sessions.length, rooms.length]);
+    const controller = new AbortController();
+    setStats(null);
+    setStatsError(false);
+    apiFetch<StatsOverview>("/api/stats/overview", { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setStats(data); })
+      .catch(() => { if (!controller.signal.aborted) setStatsError(true); });
+    return () => controller.abort();
+  }, [online, sessions, rooms, attempt]);
 
-  const assignedCount = stats ? stats.assigned_sessions : sessions.filter((s) => s.room_id !== null).length;
-  const totalSessions = stats ? stats.total_sessions : sessions.length;
-  const unassignedCount = stats ? stats.unassigned_sessions : totalSessions - assignedCount;
+  if (statsError) return <div role="alert">Không thể tải thống kê. <Btn onClick={() => setAttempt(n => n + 1)}>Thử lại</Btn></div>;
+  if (!stats) return <p role="status">Đang tải thống kê...</p>;
+
+  const assignedCount = stats.assigned_sessions;
+  const totalSessions = stats.total_sessions;
+  const unassignedCount = stats.unassigned_sessions;
   const rate = totalSessions ? Math.round((assignedCount / totalSessions) * 1000) / 10 : 0;
-  const totalRooms = stats ? stats.total_rooms : rooms.length;
-  const avgUtil = stats ? stats.average_utilization_pct : 18.5;
-  const pendingReqs = stats ? stats.pending_change_requests + stats.pending_bookings : 2;
+  const totalRooms = stats.total_rooms;
+  const avgUtil = stats.average_utilization_pct;
+  const pendingReqs = stats.pending_change_requests + stats.pending_bookings;
 
   const resetDemo = async () => {
     if (!online) {
       flash("a", "Đang ở chế độ Preview Offline trên Figma");
       return;
     }
+    if (!window.confirm("Thay thế dữ liệu hiện tại bằng dữ liệu mẫu? Thao tác này không thể hoàn tác.")) return;
     setSeeding(true);
     try {
       await apiFetch("/api/demo/seed?reset=true", { method: "POST" });
       await onRefreshAll();
-      const fresh = await apiFetch<StatsOverview>("/api/stats/overview");
-      setStats(fresh);
       flash("g", "Đã làm mới bộ dữ liệu mẫu Demo (11 phòng, 12 lớp, 14 buổi học)");
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể làm mới dữ liệu");
@@ -109,10 +115,10 @@ function DashboardTab({
           <h1 className="text-[28px] font-bold">Thống kê & Hiệu suất khai thác phòng</h1>
           <p className="text-sm text-mute">Tổng hợp mức sử dụng phòng học, tỷ lệ phân bổ tự động và ghế trống lãng phí</p>
         </div>
-        <Btn v="s" loading={seeding} onClick={resetDemo}>
+        {import.meta.env.DEV && <Btn v="s" loading={seeding} onClick={resetDemo}>
           <I n="hist" s={16} />
           Khởi tạo lại dữ liệu mẫu Demo
-        </Btn>
+        </Btn>}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -130,7 +136,7 @@ function DashboardTab({
         </Card>
         <Card className="!p-5">
           <p className="text-xs font-semibold uppercase text-mute">Độ lãng phí chỗ ngồi</p>
-          <p className="mt-2 text-3xl font-bold text-brand">{stats?.total_wasted_seats ?? 32} ghế</p>
+          <p className="mt-2 text-3xl font-bold text-brand">{stats.total_wasted_seats} ghế</p>
           <p className="mt-1 text-xs text-mute">Tối ưu theo giải thuật Greedy Best-fit</p>
         </Card>
         <Card className="!p-5">
@@ -1700,8 +1706,10 @@ export function StaffWorkspace({
   onLogout: () => void;
 }) {
   const [tab, setTab] = useState("assign");
-  const [rooms, setRooms] = useState<RoomItem[]>(FALLBACK_ROOMS);
-  const [sessions, setSessions] = useState<EnrichedSession[]>(FALLBACK_SESSIONS);
+  const [rooms, setRooms] = useState<RoomItem[]>([]);
+  const [sessions, setSessions] = useState<EnrichedSession[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const requestId = useRef(0);
   const [settings, setSettings] = useState<SystemSettingsData | null>(null);
   const [toast, setToast] = useState<{ t: "r" | "a" | "g"; m: string } | null>(null);
 
@@ -1711,18 +1719,25 @@ export function StaffWorkspace({
   };
 
   const reloadAll = async () => {
-    if (!online) return;
+    const id = ++requestId.current;
+    setLoadFailed(false);
+    if (!online) { setLoadFailed(true); return; }
     try {
       const [rm, tt, cfg] = await Promise.all([
         apiFetch<RoomItem[]>("/api/rooms"),
         apiFetch<{ sessions: EnrichedSession[] }>("/api/lookup/timetable"),
         apiFetch<SystemSettingsData>("/api/settings"),
       ]);
+      if (id !== requestId.current) return;
       setRooms(rm);
       setSessions(tt.sessions);
       setSettings(cfg);
     } catch {
-      // Keep fallback
+      if (id !== requestId.current) return;
+      setRooms([]);
+      setSessions([]);
+      setSettings(null);
+      setLoadFailed(true);
     }
   };
 
@@ -1802,6 +1817,9 @@ export function StaffWorkspace({
       </header>
 
       <main className="mx-auto max-w-[1220px] p-4 pb-28 lg:p-8">
+        {loadFailed ? (
+          <div role="alert">Không thể tải dữ liệu quản trị. <Btn onClick={reloadAll}>Thử lại</Btn></div>
+        ) : !settings ? <p role="status">Đang tải dữ liệu...</p> : <>
         {tab === "dashboard" && (
           <DashboardTab online={online} sessions={sessions} rooms={rooms} onRefreshAll={reloadAll} flash={flash} />
         )}
@@ -1818,6 +1836,7 @@ export function StaffWorkspace({
           <GovernanceTab online={online} settings={settings} onReloadSettings={reloadAll} flash={flash} />
         )}
         {tab === "users" && user.role === "ADMIN" && <UsersAdminTab online={online} flash={flash} />}
+        </>}
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden">
