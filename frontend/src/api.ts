@@ -221,7 +221,7 @@ export interface StatsOverview {
 
 function resolveApiRoot(): string {
   const env = import.meta.env as Record<string, string | undefined>;
-  const raw = env.VITE_API_URL || env.VITE_API_BASE_URL || (import.meta.env.DEV ? "" : "http://localhost:8000");
+  const raw = env.VITE_API_URL || env.VITE_API_BASE_URL || "";
   return raw.replace(/\/api\/?$/, "").replace(/\/+$/, "");
 }
 
@@ -356,20 +356,3 @@ export async function downloadFromApi(path: string, fallbackFilename: string): P
   link.remove();
   URL.revokeObjectURL(url);
 }
-
-export const FALLBACK_ROOMS: RoomItem[] = [
-  { id: 1, room_code: "A2-305", building: "Tòa A2", floor: 3, capacity: 200, room_type: "hall", equipment: "Máy chiếu, Điều hòa, Micro, Loa, Wi-Fi, Ổ cắm", is_available: true, busy_shifts: [1] },
-  { id: 2, room_code: "B1-204", building: "Tòa B1", floor: 2, capacity: 60, room_type: "classroom", equipment: "Máy chiếu, Điều hòa, Wi-Fi, Ổ cắm", is_available: false, occupying_class: "INT2211-02", busy_shifts: [1, 2] },
-  { id: 3, room_code: "C3-101", building: "Tòa C3", floor: 1, capacity: 45, room_type: "lab", equipment: "Máy tính, Máy chiếu, Điều hòa, Wi-Fi, Ổ cắm", is_available: true, busy_shifts: [3] },
-  { id: 4, room_code: "A1-402", building: "Tòa A1", floor: 4, capacity: 70, room_type: "classroom", equipment: "Máy chiếu, Điều hòa, Wi-Fi, Ổ cắm", is_available: true, busy_shifts: [2] },
-  { id: 5, room_code: "B2-110", building: "Tòa B2", floor: 1, capacity: 120, room_type: "hall", equipment: "Máy chiếu, Điều hòa, Micro, Wi-Fi", is_available: true, busy_shifts: [2] },
-  { id: 6, room_code: "TV-12", building: "Thư viện", floor: 2, capacity: 15, room_type: "group", equipment: "Điều hòa, Wi-Fi, Ổ cắm", is_available: true, busy_shifts: [] },
-];
-
-export const FALLBACK_SESSIONS: EnrichedSession[] = [
-  { id: 1, class_id: 1, class_code: "INT2211-02", course_name: "Cơ sở dữ liệu", lecturer: "TS. Nguyễn Văn An", student_count: 58, required_room_type: "classroom", required_equipment: "Máy chiếu, Điều hòa", weekday: 1, weekday_label: "Thứ 2", start_time: "07:00:00", end_time: "09:30:00", time_range: "07:00 – 09:30", shift: 1, shift_label: "Ca 1", room_id: 2, room_code: "B1-204", building: "Tòa B1", room_capacity: 60, room_type: "classroom", room_equipment: "Máy chiếu, Điều hòa", status: "ASSIGNED", wasted_seats: 2 },
-  { id: 2, class_id: 2, class_code: "MAT1101-05", course_name: "Giải tích 2", lecturer: "PGS. Trần Thị Mai", student_count: 95, required_room_type: "hall", required_equipment: "Máy chiếu, Micro", weekday: 1, weekday_label: "Thứ 2", start_time: "09:45:00", end_time: "12:00:00", time_range: "09:45 – 12:00", shift: 2, shift_label: "Ca 2", room_id: 5, room_code: "B2-110", building: "Tòa B2", room_capacity: 120, room_type: "hall", room_equipment: "Máy chiếu, Micro", status: "ASSIGNED", wasted_seats: 25 },
-  { id: 3, class_id: 3, class_code: "INT3304-01", course_name: "Thực hành Mạng máy tính", lecturer: "ThS. Lê Hoàng Nam", student_count: 40, required_room_type: "lab", required_equipment: "Máy tính, Máy chiếu", weekday: 1, weekday_label: "Thứ 2", start_time: "13:00:00", end_time: "15:30:00", time_range: "13:00 – 15:30", shift: 3, shift_label: "Ca 3", room_id: 3, room_code: "C3-101", building: "Tòa C3", room_capacity: 45, room_type: "lab", room_equipment: "Máy tính, Máy chiếu", status: "ASSIGNED", wasted_seats: 5 },
-  { id: 4, class_id: 4, class_code: "INT3401-01", course_name: "Trí tuệ nhân tạo", lecturer: "TS. Nguyễn Văn An", student_count: 65, required_room_type: "classroom", required_equipment: "Máy chiếu, Điều hòa", weekday: 2, weekday_label: "Thứ 3", start_time: "09:45:00", end_time: "12:00:00", time_range: "09:45 – 12:00", shift: 2, shift_label: "Ca 2", room_id: null, room_code: null, building: null, room_capacity: null, room_type: null, room_equipment: null, status: "UNASSIGNED", wasted_seats: 0 },
-  { id: 5, class_id: 5, class_code: "PHY1100-01", course_name: "Vật lý đại cương", lecturer: "PGS. Hoàng Quốc Bảo", student_count: 150, required_room_type: "hall", required_equipment: "Máy chiếu, Micro", weekday: 3, weekday_label: "Thứ 4", start_time: "07:00:00", end_time: "09:30:00", time_range: "07:00 – 09:30", shift: 1, shift_label: "Ca 1", room_id: null, room_code: null, building: null, room_capacity: null, room_type: null, room_equipment: null, status: "UNASSIGNED", wasted_seats: 0 },
-];

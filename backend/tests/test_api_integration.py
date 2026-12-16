@@ -123,7 +123,8 @@ def test_demo_auth_seed_is_disabled_outside_development(client: TestClient, monk
     assert len(response.json()["accounts"]) == 4
 
 
-def test_demo_data_seed_requires_admin_or_officer(client: TestClient):
+def test_demo_data_seed_requires_admin_or_officer(client: TestClient, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "test")
     assert client.post("/api/demo/seed").status_code == 401
     student_headers = auth_header(client, "sv_minhanh")
     assert client.post("/api/demo/seed", headers=student_headers).status_code == 403
@@ -131,6 +132,20 @@ def test_demo_data_seed_requires_admin_or_officer(client: TestClient):
     admin_headers = auth_header(client, "admin")
     response = client.post("/api/demo/seed", headers=admin_headers)
     assert response.status_code == 200
+
+
+def test_production_disables_demo_reset(client: TestClient, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    headers = auth_header(client, "admin")
+    assert client.post("/api/demo/seed?reset=true", headers=headers).status_code == 404
+
+
+def test_student_code_is_literal(client: TestClient):
+    for code in ("%", "SV00_", "UNKNOWN"):
+        result = client.get("/api/lookup/timetable", params={"student_code": code})
+        assert result.status_code == 200
+        assert result.json() == {"student": None, "sessions": [], "total": 0}
+
 
 
 def test_email_and_student_code_are_case_insensitive_unique(client: TestClient):

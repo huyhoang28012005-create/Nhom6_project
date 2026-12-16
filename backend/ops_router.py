@@ -11,11 +11,13 @@ Bao gồm:
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, time, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from allocation import (
@@ -364,7 +366,7 @@ def lookup_timetable(
         code_clean = student_code.strip()
         enrollments = (
             db.query(StudentEnrollment)
-            .filter(StudentEnrollment.student_code.ilike(code_clean))
+            .filter(func.lower(StudentEnrollment.student_code) == code_clean.lower())
             .all()
         )
         if enrollments:
@@ -403,12 +405,14 @@ def lookup_timetable(
         # Nếu gõ đúng MSSV vào thanh tìm kiếm chung cũng tự nhận diện
         mssv_matches = (
             db.query(StudentEnrollment.class_id)
-            .filter(StudentEnrollment.student_code.ilike(q.strip()))
+            .filter(func.lower(StudentEnrollment.student_code) == q.strip().lower())
             .all()
         )
         if mssv_matches:
             cids = [m[0] for m in mssv_matches]
-            first_st = db.query(StudentEnrollment).filter(StudentEnrollment.student_code.ilike(q.strip())).first()
+            first_st = db.query(StudentEnrollment).filter(
+                func.lower(StudentEnrollment.student_code) == q.strip().lower()
+            ).first()
             if first_st:
                 student_info = {
                     "student_code": first_st.student_code,
@@ -1578,5 +1582,7 @@ def trigger_demo_seed(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
+    if os.getenv("ENVIRONMENT", "production").strip().lower() not in {"development", "test"}:
+        raise HTTPException(status_code=404, detail="Không hỗ trợ dữ liệu mẫu trong môi trường này")
     info = seed_demo_dataset(db, reset=reset)
     return {"message": "Đã đồng bộ dữ liệu mẫu thành công", **info}
