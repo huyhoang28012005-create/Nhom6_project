@@ -980,7 +980,7 @@ function ActionFormView({
   onDone: () => void;
   showToast: (m: string) => void;
 }) {
-  // Chế độ Giảng viên: có cả Xin đổi phòng dạy (LEC-03) và Đặt phòng dạy bù / họp
+  // Chế độ Giảng viên: có cả Xin đổi phòng dạy (LEC-03) và Đặt phòng học / họp
   const [lecturerMode, setLecturerMode] = useState<"change" | "book">("change");
   const [sessionId, setSessionId] = useState<string>(sessions[0] ? String(sessions[0].id) : "");
   const [targetRoomId, setTargetRoomId] = useState<string>(preselectedRoom ? String(preselectedRoom.id) : "");
@@ -1069,7 +1069,7 @@ function ActionFormView({
       });
       showToast(
         user.role === "LECTURER"
-          ? "Đã gửi yêu cầu đặt phòng dạy bù / họp, chờ xét duyệt!"
+          ? "Đã gửi yêu cầu đặt phòng học / họp, chờ xét duyệt!"
           : "Đã gửi yêu cầu đặt phòng học nhóm, chờ xét duyệt!",
       );
       onDone();
@@ -1098,7 +1098,7 @@ function ActionFormView({
           lecturerMode === "book" ? "bg-navy text-white" : "text-mute hover:bg-soft"
         }`}
       >
-        Đặt phòng dạy bù / họp
+        Đặt phòng học / họp
       </button>
     </div>
   );
@@ -1228,7 +1228,7 @@ function ActionFormView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold sm:text-[28px]">
-            {user.role === "LECTURER" ? "Đặt phòng dạy bù / Họp bộ môn" : "Đặt phòng tự học / Thảo luận nhóm"}
+            {user.role === "LECTURER" ? "Đặt phòng học / họp" : "Đặt phòng tự học / Thảo luận nhóm"}
           </h1>
           <p className="text-xs text-mute">
             {user.role === "LECTURER"
@@ -1292,7 +1292,7 @@ function ActionFormView({
             <Field
               label={
                 user.role === "LECTURER"
-                  ? "Mục đích dạy bù / họp chuyên môn (ít nhất 10 ký tự)"
+                  ? "Mục đích học / họp chuyên môn (ít nhất 10 ký tự)"
                   : "Mục đích học tập / họp nhóm (ít nhất 10 ký tự)"
               }
             >
@@ -1512,7 +1512,7 @@ function HistoryView({
 
       <Card className="space-y-3">
         <h2 className="text-lg font-semibold">
-          {user.role === "LECTURER" ? "Lịch sử đặt phòng dạy bù / họp" : "Lịch sử đặt phòng học nhóm"}
+          {user.role === "LECTURER" ? "Lịch sử đặt phòng học / họp" : "Lịch sử đặt phòng học nhóm"}
         </h2>
         {filteredBookings.length === 0 ? (
           <Empty t="Không có lượt đặt phòng phù hợp" d="Yêu cầu đặt phòng của bạn sẽ hiển thị tại đây." />
