@@ -133,6 +133,124 @@ def test_demo_data_seed_requires_admin_or_officer(client: TestClient):
     assert response.status_code == 200
 
 
+def test_admin_can_reset_business_data_and_users_are_preserved(client: TestClient):
+    officer_headers = auth_header(client, "officer01")
+    assert client.post("/api/admin/reset-data", headers=officer_headers).status_code == 403
+
+    admin_headers = auth_header(client, "admin")
+    response = client.post("/api/admin/reset-data", headers=admin_headers)
+    assert response.status_code == 200, response.text
+    deleted = response.json()["deleted"]
+    assert deleted["rooms"] > 0
+    assert deleted["course_classes"] > 0
+    assert deleted["timetable_sessions"] > 0
+    assert deleted["room_change_requests"] > 0
+    assert deleted["room_bookings"] > 0
+    assert deleted["issue_reports"] > 0
+    assert deleted["notifications"] > 0
+
+    stats_response = client.get("/api/stats/overview", headers=admin_headers)
+    assert stats_response.status_code == 200
+    stats = stats_response.json()
+    assert stats["total_rooms"] == 0
+    assert stats["total_classes"] == 0
+    assert stats["total_sessions"] == 0
+    assert stats["pending_change_requests"] == 0
+    assert stats["pending_bookings"] == 0
+    assert stats["open_issues"] == 0
+    assert client.get("/api/rooms").json() == []
+    assert client.get("/api/lookup/timetable").json()["sessions"] == []
+
+    users_response = client.get("/api/auth/users", headers=admin_headers)
+    assert users_response.status_code == 200
+    assert {user["username"] for user in users_response.json()} >= {"admin", "officer01"}
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "123"}).status_code == 200
+    audit_logs = client.get("/api/audit-logs", headers=admin_headers)
+    assert audit_logs.status_code == 200
+    assert any(log["action"] == "RESET_DATA" for log in audit_logs.json())
+
+
+def test_room_catalog_import_uses_capacity_and_skips_existing_codes(client: TestClient):
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Du lieu"
+    worksheet.append(["index", "MÃ PHÒNG", "CƠ SỞ", "TÒA NHÀ", "TẦNG", "SỐ PHÒNG", "CHỨC NĂNG PHÒNG"])
+    worksheet.append(["index", "ma_phong", "co_so", "toa_nha", "tang", "so_phong", "chuc_nang_phong"])
+    worksheet.append([1, "HOLA-GĐ1-1101", "HÒA LẠC-QGHN04", "GIẢNG ĐƯỜNG 1 (GĐ1)", 1, 1101, "PHÒNG HỌC THƯỜNG"])
+    worksheet.append([2, "MYDI-LHP-502", "MỸ ĐÌNH-LHP", "KHỐI TOÀ C", 5, 502, "PHÒNG MÁY TÍNH"])
+    file_buffer = BytesIO()
+    workbook.save(file_buffer)
+    workbook.close()
+    upload = {
+        "file": (
+            "rooms.xlsx",
+            file_buffer.getvalue(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    }
+
+    student_headers = auth_header(client, "sv_minhanh")
+    assert client.post("/api/rooms/import", headers=student_headers, files=upload, data={"capacity": "55"}).status_code == 403
+
+    officer_headers = auth_header(client, "officer01")
+    response = client.post("/api/rooms/import", headers=officer_headers, files=upload, data={"capacity": "55"})
+    assert response.status_code == 201, response.text
+    assert response.json()["imported_count"] == 2
+    assert response.json()["skipped_count"] == 0
+
+    admin_headers = auth_header(client, "admin")
+    repeated = client.post("/api/rooms/import", headers=admin_headers, files=upload, data={"capacity": "80"})
+    assert repeated.status_code == 201, repeated.text
+    assert repeated.json()["imported_count"] == 0
+    assert repeated.json()["skipped_count"] == 2
+
+    imported_rooms = {
+        room["room_code"]: room
+        for room in client.get("/api/rooms").json()
+        if room["room_code"] in {"HOLA-GĐ1-1101", "MYDI-LHP-502"}
+    }
+    assert imported_rooms["HOLA-GĐ1-1101"]["capacity"] == 55
+    assert imported_rooms["HOLA-GĐ1-1101"]["floor"] == 1
+    assert imported_rooms["HOLA-GĐ1-1101"]["room_type"] == "classroom"
+    assert imported_rooms["HOLA-GĐ1-1101"]["building"] == "HÒA LẠC-QGHN04 · GIẢNG ĐƯỜNG 1 (GĐ1)"
+    assert imported_rooms["MYDI-LHP-502"]["room_type"] == "lab"
+
+
+def test_teacher_template_download_and_import(client: TestClient):
+    template = client.get("/api/timetable/template")
+    assert template.status_code == 200
+    assert "CAMS_teacher_timetable_template.xlsx" in template.headers["content-disposition"]
+
+    workbook = load_workbook(BytesIO(template.content))
+    worksheet = workbook["File mẫu"]
+    values = [
+        "INT101", "Nhập môn CNTT", 3, "INT101-01", "K66", "CNTT", 45,
+        2, 1, 3, "TS.", "Nguyễn Văn An", "Khoa CNTT", "an@example.edu.vn",
+        "0900000000", "Mỹ Đình", "Trực tiếp", "Tiếng Việt", "Không",
+        "PGS. B", "Khoa CNTT", "Kiểm thử API",
+    ]
+    for column, value in enumerate(values, start=1):
+        worksheet.cell(4, column).value = value
+    file_buffer = BytesIO()
+    workbook.save(file_buffer)
+    workbook.close()
+
+    response = client.post(
+        "/api/timetable/import",
+        headers=auth_header(client, "officer01"),
+        files={
+            "file": (
+                "teacher.xlsx",
+                file_buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["imported_count"] == 1
+    assert response.json()["warnings"] == []
+
+
 def test_email_and_student_code_are_case_insensitive_unique(client: TestClient):
     registration = {
         "username": "qa_identity",
@@ -1285,14 +1403,25 @@ def test_export_filters_weekday_and_building(client: TestClient, fmt: str):
                         params={"fmt": fmt, "weekday": weekday, "building": building})
     assert result.status_code == 200
     if fmt == "csv":
-        rows = list(csv.DictReader(StringIO(result.content.decode("utf-8-sig"))))
+        csv_rows = list(csv.reader(StringIO(result.content.decode("utf-8-sig"))))
+        data_rows = csv_rows[1:]
     else:
-        sheet = load_workbook(BytesIO(result.content)).active
-        values = iter(sheet.values)
-        columns = next(values)
-        rows = [dict(zip(columns, row)) for row in values]
-    assert sorted(row["class_code"] for row in rows) == expected
-    assert all(int(row["weekday"]) == weekday and row["building"] == building for row in rows)
+        workbook = load_workbook(BytesIO(result.content), data_only=True)
+        sheet = workbook["File mẫu"]
+        data_rows = [list(row) for row in sheet.iter_rows(min_row=4, values_only=True)]
+        workbook.close()
+
+    exported_codes = sorted(
+        str(row[3])
+        for row in data_rows
+        if len(row) > 3 and row[3] is not None and str(row[3]).strip()
+    )
+    assert exported_codes == expected
+    assert all(
+        int(row[7]) == weekday
+        for row in data_rows
+        if len(row) > 7 and row[3] is not None
+    )
 
 def test_unselected_pending_session_reserves_lecturer(client: TestClient):
     headers = auth_header(client, "officer01")

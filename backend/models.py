@@ -70,6 +70,7 @@ class CourseClass(Base):
     )
 
     required_equipment = Column(Text, nullable=True)
+    teacher_metadata = Column(Text, nullable=True)
 
 
 class TimetableSession(Base):
@@ -105,6 +106,8 @@ class TimetableSession(Base):
         nullable=True,
         index=True,
     )
+
+    teacher_metadata = Column(Text, nullable=True)
 
 
 class StudentEnrollment(Base):

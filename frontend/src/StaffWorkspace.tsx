@@ -1,10 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   apiFetch,
   downloadFromApi,
-  FALLBACK_ROOMS,
-  FALLBACK_SESSIONS,
   type AllocationRunResponse,
   type AuditLogItem,
   type AuthUser,
@@ -44,12 +42,14 @@ function timesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string
 /* ==================== 1. DASHBOARD THỐNG KÊ (SPRINT 3) ==================== */
 function DashboardTab({
   online,
+  isAdmin,
   sessions,
   rooms,
   onRefreshAll,
   flash,
 }: {
   online: boolean;
+  isAdmin: boolean;
   sessions: EnrichedSession[];
   rooms: RoomItem[];
   onRefreshAll: () => Promise<void>;
@@ -57,38 +57,65 @@ function DashboardTab({
 }) {
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [statsError, setStatsError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!online) return;
-    apiFetch<StatsOverview>("/api/stats/overview")
-      .then(setStats)
-      .catch(() => {});
-  }, [online, sessions.length, rooms.length]);
+    const controller = new AbortController();
+    setStats(null);
+    setStatsError(false);
+    apiFetch<StatsOverview>("/api/stats/overview", { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setStats(data); })
+      .catch(() => { if (!controller.signal.aborted) setStatsError(true); });
+    return () => controller.abort();
+  }, [online, sessions, rooms, attempt]);
 
-  const assignedCount = stats ? stats.assigned_sessions : sessions.filter((s) => s.room_id !== null).length;
-  const totalSessions = stats ? stats.total_sessions : sessions.length;
-  const unassignedCount = stats ? stats.unassigned_sessions : totalSessions - assignedCount;
+  if (statsError) return <div role="alert">Không thể tải thống kê. <Btn onClick={() => setAttempt(n => n + 1)}>Thử lại</Btn></div>;
+  if (!stats) return <p role="status">Đang tải thống kê...</p>;
+
+  const assignedCount = stats.assigned_sessions;
+  const totalSessions = stats.total_sessions;
+  const unassignedCount = stats.unassigned_sessions;
   const rate = totalSessions ? Math.round((assignedCount / totalSessions) * 1000) / 10 : 0;
-  const totalRooms = stats ? stats.total_rooms : rooms.length;
-  const avgUtil = stats ? stats.average_utilization_pct : 18.5;
-  const pendingReqs = stats ? stats.pending_change_requests + stats.pending_bookings : 2;
+  const totalRooms = stats.total_rooms;
+  const avgUtil = stats.average_utilization_pct;
+  const pendingReqs = stats.pending_change_requests + stats.pending_bookings;
 
   const resetDemo = async () => {
     if (!online) {
       flash("a", "Đang ở chế độ Preview Offline trên Figma");
       return;
     }
+    if (!window.confirm("Thay thế dữ liệu hiện tại bằng dữ liệu mẫu? Thao tác này không thể hoàn tác.")) return;
     setSeeding(true);
     try {
       await apiFetch("/api/demo/seed?reset=true", { method: "POST" });
       await onRefreshAll();
-      const fresh = await apiFetch<StatsOverview>("/api/stats/overview");
-      setStats(fresh);
       flash("g", "Đã làm mới bộ dữ liệu mẫu Demo (11 phòng, 12 lớp, 14 buổi học)");
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể làm mới dữ liệu");
     } finally {
       setSeeding(false);
+    }
+  };
+
+  const resetBusinessData = async () => {
+    if (!online) {
+      flash("a", "Chức năng reset dữ liệu cần kết nối Backend");
+      return;
+    }
+    if (!window.confirm("Reset dữ liệu về 0?\n\nThao tác này sẽ xóa toàn bộ phòng, lớp, lịch học, đơn đặt/đổi phòng, báo cáo sự cố và thông báo. Chỉ giữ lại tài khoản người dùng và cấu hình hệ thống. Không thể hoàn tác.")) return;
+    setResetting(true);
+    try {
+      await apiFetch("/api/admin/reset-data", { method: "POST" });
+      await onRefreshAll();
+      flash("g", "Đã reset dữ liệu nghiệp vụ về 0");
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể reset dữ liệu");
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -109,10 +136,15 @@ function DashboardTab({
           <h1 className="text-[28px] font-bold">Thống kê & Hiệu suất khai thác phòng</h1>
           <p className="text-sm text-mute">Tổng hợp mức sử dụng phòng học, tỷ lệ phân bổ tự động và ghế trống lãng phí</p>
         </div>
-        <Btn v="s" loading={seeding} onClick={resetDemo}>
-          <I n="hist" s={16} />
-          Khởi tạo lại dữ liệu mẫu Demo
-        </Btn>
+        <div className="flex flex-wrap gap-2">
+          {isAdmin && <Btn v="s" loading={resetting} onClick={resetBusinessData} className="!border-red-300 !bg-red-50 !text-red-700 hover:!bg-red-100">
+            Reset dữ liệu = 0
+          </Btn>}
+          {import.meta.env.DEV && <Btn v="s" loading={seeding} onClick={resetDemo}>
+            <I n="hist" s={16} />
+            Khởi tạo lại dữ liệu mẫu Demo
+          </Btn>}
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -130,7 +162,7 @@ function DashboardTab({
         </Card>
         <Card className="!p-5">
           <p className="text-xs font-semibold uppercase text-mute">Độ lãng phí chỗ ngồi</p>
-          <p className="mt-2 text-3xl font-bold text-brand">{stats?.total_wasted_seats ?? 32} ghế</p>
+          <p className="mt-2 text-3xl font-bold text-brand">{stats.total_wasted_seats} ghế</p>
           <p className="mt-1 text-xs text-mute">Tối ưu theo giải thuật Greedy Best-fit</p>
         </Card>
         <Card className="!p-5">
@@ -242,7 +274,11 @@ function ImportTKBTab({
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [previewClosed, setPreviewClosed] = useState(false);
-  const [resultMsg, setResultMsg] = useState<{ count?: number; errors?: Array<{ row: number; message: string }> } | null>(null);
+  const [resultMsg, setResultMsg] = useState<{
+    count?: number;
+    errors?: Array<{ row: number; message: string }>;
+    warnings?: Array<{ row: number; message: string }>;
+  } | null>(null);
 
   const realClosed = settings?.is_past_first_closure ?? false;
   const closed = realClosed || previewClosed;
@@ -261,14 +297,21 @@ function ImportTKBTab({
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const res = await apiFetch<{ message: string; imported_count: number }>("/api/timetable/import", {
+      const res = await apiFetch<{
+        message: string;
+        imported_count: number;
+        warnings?: Array<{ row: number; message: string }>;
+      }>("/api/timetable/import", {
         method: "POST",
         body: fd,
       });
-      setResultMsg({ count: res.imported_count });
+      setResultMsg({ count: res.imported_count, warnings: res.warnings });
       setFile(null);
       await onImported();
-      flash("g", `Đã nhập thành công ${res.imported_count} buổi học ở trạng thái Chờ xếp phòng!`);
+      flash(
+        "g",
+        `Đã nhập ${res.imported_count} buổi học ở trạng thái Chờ xếp phòng${res.warnings?.length ? `; bỏ qua ${res.warnings.length} dòng không thể xếp phòng` : ""}`,
+      );
     } catch (err) {
       if (err instanceof ApiError && err.errors) {
         setResultMsg({ errors: err.errors });
@@ -286,7 +329,7 @@ function ImportTKBTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[28px] font-bold">Import thời khóa biểu thô (OFF-01)</h1>
-          <p className="text-sm text-mute">Hỗ trợ file .xlsx và .csv theo mã lớp, môn học, giảng viên, sĩ số, thứ & ca học</p>
+          <p className="text-sm text-mute">Hỗ trợ template 22 cột “File mẫu”, template ECE 27 cột “Giảng dạy HK2” và file CAMS cũ</p>
         </div>
         <div className="flex rounded-xl bg-white p-1 shadow-sm">
           {[
@@ -333,7 +376,8 @@ function ImportTKBTab({
             {file ? `Đã chọn tệp: ${file.name}` : "Nhấn để chọn hoặc kéo thả file Excel (.xlsx) / CSV (.csv)"}
           </p>
           <p className="mt-1 text-xs text-mute">
-            Cột hỗ trợ: <code>class_code, course_name, lecturer, student_count, weekday, shift (hoặc start_time, end_time), room_code</code>
+            TKB giảng viên: <b>File mẫu</b> (22 cột A–V) hoặc <b>Giảng dạy HK2</b> (27 cột), dữ liệu từ hàng 4; vẫn tương thích template CAMS cũ.
+            {" "}CSV hỗ trợ: <code>class_code, course_name, lecturer, student_count, weekday, shift (hoặc start_time, end_time), room_code</code>
           </p>
         </label>
 
@@ -342,13 +386,13 @@ function ImportTKBTab({
             type="button"
             onClick={() =>
               online
-                ? downloadFromApi("/api/timetable/template", "CAMS_timetable_template.xlsx").catch((e) => flash("r", e.message))
+                ? downloadFromApi("/api/timetable/template", "CAMS_teacher_timetable_template.xlsx").catch((e) => flash("r", e.message))
                 : flash("a", "Hãy chạy Backend để tải file Excel mẫu")
             }
             className="flex items-center gap-2 text-sm font-semibold text-brand hover:underline"
           >
             <I n="down" s={16} />
-            Tải file mẫu chuẩn CAMS_timetable_template.xlsx
+            Tải template giảng viên CAMS_teacher_timetable_template.xlsx
           </button>
 
           <Btn disabled={closed || !file} loading={busy} onClick={handleUpload} className="!bg-brand hover:!bg-blue-600">
@@ -383,6 +427,14 @@ function ImportTKBTab({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {resultMsg.warnings && resultMsg.warnings.length > 0 && (
+            <div className="space-y-1 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+              <b>{resultMsg.warnings.length} dòng được bỏ qua</b>
+              {resultMsg.warnings.map((warning, index) => (
+                <p key={`${warning.row}-${index}`}>Dòng {warning.row}: {warning.message}</p>
+              ))}
             </div>
           )}
         </Card>
@@ -1064,6 +1116,9 @@ function CatalogTab({
   const [rCap, setRCap] = useState("50");
   const [rType, setRType] = useState("classroom");
   const [rEq, setREq] = useState("Máy chiếu, Điều hòa, Wi-Fi");
+  const [roomFile, setRoomFile] = useState<File | null>(null);
+  const [roomImportCapacity, setRoomImportCapacity] = useState("40");
+  const [importingRooms, setImportingRooms] = useState(false);
 
   const [cCode, setCCode] = useState("");
   const [cName, setCName] = useState("");
@@ -1119,6 +1174,44 @@ function CatalogTab({
       flash("g", `Đã xóa phòng ${code}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể xóa phòng");
+    }
+  };
+
+  const importRoomCatalog = async () => {
+    if (!roomFile) {
+      flash("a", "Chọn file danh sách phòng .xlsx trước khi nhập");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng import phòng cần kết nối Backend");
+      return;
+    }
+    const capacity = Number(roomImportCapacity);
+    if (!Number.isInteger(capacity) || capacity <= 0) {
+      flash("a", "Sức chứa mặc định phải là số nguyên dương");
+      return;
+    }
+
+    setImportingRooms(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", roomFile);
+      formData.append("capacity", String(capacity));
+      const result = await apiFetch<{
+        imported_count: number;
+        skipped_count: number;
+        capacity: number;
+      }>("/api/rooms/import", { method: "POST", body: formData });
+      setRoomFile(null);
+      await onReload();
+      flash(
+        "g",
+        `Đã nhập ${result.imported_count} phòng (${result.capacity} chỗ/phòng); bỏ qua ${result.skipped_count} mã đã có`,
+      );
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể nhập danh sách phòng");
+    } finally {
+      setImportingRooms(false);
     }
   };
 
@@ -1208,6 +1301,39 @@ function CatalogTab({
                 <I n="plus" s={16} />
                 Thêm phòng
               </Btn>
+            </div>
+          </Card>
+
+          <Card className="space-y-3">
+            <h2 className="font-semibold">Nhập danh sách phòng VJU</h2>
+            <p className="text-sm text-mute">
+              Chọn file có worksheet <b>Du lieu</b>. Tệp nguồn không có sức chứa nên các phòng mới sẽ dùng giá trị mặc định bên dưới;
+              xác nhận sức chứa thực tế trước khi dùng chức năng xếp phòng. Mã phòng đã tồn tại sẽ được giữ nguyên.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto]">
+              <Field label="File danh sách phòng (.xlsx)">
+                <input
+                  type="file"
+                  accept=".xlsx"
+                  className={`${inp} h-auto py-2`}
+                  onChange={(event) => setRoomFile(event.target.files?.[0] || null)}
+                />
+              </Field>
+              <Field label="Sức chứa mặc định">
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  className={inp}
+                  value={roomImportCapacity}
+                  onChange={(event) => setRoomImportCapacity(event.target.value)}
+                />
+              </Field>
+              <div className="flex items-end">
+                <Btn loading={importingRooms} disabled={!roomFile} onClick={importRoomCatalog}>
+                  Nhập danh sách
+                </Btn>
+              </div>
             </div>
           </Card>
 
@@ -1422,24 +1548,32 @@ function UsersAdminTab({
   online: boolean;
   flash: (t: "r" | "a" | "g", m: string) => void;
 }) {
+  type UserEditForm = {
+    full_name: string;
+    email: string;
+    role: Role;
+    student_code: string;
+    department: string;
+    is_active: boolean;
+  };
+
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [uName, setUName] = useState("");
   const [uPass, setUPass] = useState("123");
   const [uFull, setUFull] = useState("");
   const [uRole, setURole] = useState<Role>("OFFICER");
   const [uStudentCode, setUStudentCode] = useState("");
+  const [editingUser, setEditingUser] = useState<AuthUser | null>(null);
+  const [editForm, setEditForm] = useState<UserEditForm | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const load = async () => {
     if (!online) return;
-    try {
-      setUsers(await apiFetch<AuthUser[]>("/api/auth/users"));
-    } catch {
-      // Ignore
-    }
+    setUsers(await apiFetch<AuthUser[]>("/api/auth/users"));
   };
 
   useEffect(() => {
-    load();
+    load().catch((err) => flash("r", err instanceof Error ? err.message : "Không thể tải danh sách tài khoản"));
   }, [online]);
 
   const createUser = async () => {
@@ -1469,12 +1603,66 @@ function UsersAdminTab({
   };
 
   const toggleActive = async (u: AuthUser) => {
+    if (!online) {
+      flash("a", "Chức năng này cần kết nối Backend");
+      return;
+    }
     try {
       await apiFetch(`/api/auth/users/${u.id}/toggle-active`, { method: "PATCH" });
       await load();
       flash("g", `Đã ${u.is_active ? "khóa" : "mở khóa"} tài khoản @${u.username}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Thao tác thất bại");
+    }
+  };
+
+  const openEdit = (u: AuthUser) => {
+    if (!online) {
+      flash("a", "Chức năng này cần kết nối Backend");
+      return;
+    }
+    setEditingUser(u);
+    setEditForm({
+      full_name: u.full_name,
+      email: u.email || "",
+      role: u.role,
+      student_code: u.student_code || "",
+      department: u.department || "",
+      is_active: u.is_active,
+    });
+  };
+
+  const saveEdit = async () => {
+    if (!editingUser || !editForm) return;
+    if (!editForm.full_name.trim()) {
+      flash("a", "Họ tên không được để trống");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng này cần kết nối Backend");
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      await apiFetch(`/api/auth/users/${editingUser.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          full_name: editForm.full_name.trim(),
+          email: editForm.email.trim(),
+          role: editForm.role,
+          student_code: editForm.student_code.trim(),
+          department: editForm.department.trim(),
+          is_active: editForm.is_active,
+        }),
+      });
+      await load();
+      setEditingUser(null);
+      setEditForm(null);
+      flash("g", `Đã cập nhật tài khoản @${editingUser.username}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể cập nhật tài khoản");
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -1523,7 +1711,7 @@ function UsersAdminTab({
               <th className="px-4 py-3">Vai trò</th>
               <th className="px-4 py-3">MSSV / Đơn vị</th>
               <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3 text-right">Khóa / Mở</th>
+              <th className="px-4 py-3 text-right">Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -1544,15 +1732,79 @@ function UsersAdminTab({
                   <Chip t={u.is_active ? "g" : "x"}>{u.is_active ? "Hoạt động" : "Đang khóa"}</Chip>
                 </td>
                 <td className="px-4 py-3 text-right">
-                  <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => toggleActive(u)}>
-                    {u.is_active ? "Khóa" : "Mở khóa"}
-                  </Btn>
+                  <div className="flex justify-end gap-2">
+                    <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => openEdit(u)}>
+                      Sửa
+                    </Btn>
+                    <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => toggleActive(u)}>
+                      {u.is_active ? "Khóa" : "Mở khóa"}
+                    </Btn>
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
+
+      {editingUser && editForm && (
+        <div className="fixed inset-0 z-40 grid place-items-center overflow-y-auto bg-slate-950/50 p-4">
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-user-title"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveEdit();
+            }}
+            className="w-full max-w-2xl space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="edit-user-title" className="text-xl font-bold">Sửa tài khoản @{editingUser.username}</h2>
+                <p className="text-sm text-mute">Cập nhật thông tin, vai trò và trạng thái hoạt động.</p>
+              </div>
+              <button type="button" className="text-sm text-mute hover:text-ink" onClick={() => {
+                setEditingUser(null);
+                setEditForm(null);
+              }}>Đóng</button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Họ tên">
+                <input className={inp} required value={editForm.full_name} onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })} />
+              </Field>
+              <Field label="Email">
+                <input className={inp} type="email" value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
+              </Field>
+              <Field label="Vai trò">
+                <select className={inp} value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value as Role })}>
+                  <option value="ADMIN">ADMIN (Quản trị)</option>
+                  <option value="OFFICER">OFFICER (Đào tạo)</option>
+                  <option value="LECTURER">LECTURER (Giảng viên)</option>
+                  <option value="STUDENT">STUDENT (Sinh viên)</option>
+                </select>
+              </Field>
+              <Field label="MSSV">
+                <input className={inp} value={editForm.student_code} onChange={(e) => setEditForm({ ...editForm, student_code: e.target.value })} />
+              </Field>
+              <Field label="Đơn vị">
+                <input className={inp} value={editForm.department} onChange={(e) => setEditForm({ ...editForm, department: e.target.value })} />
+              </Field>
+              <label className="flex items-center gap-2 self-end pb-3 text-sm font-medium">
+                <input type="checkbox" checked={editForm.is_active} onChange={(e) => setEditForm({ ...editForm, is_active: e.target.checked })} className="size-4 accent-navy" />
+                Tài khoản đang hoạt động
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Btn v="s" onClick={() => {
+                setEditingUser(null);
+                setEditForm(null);
+              }}>Hủy</Btn>
+              <Btn type="submit" loading={savingEdit}>Lưu thay đổi</Btn>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -1700,10 +1952,16 @@ export function StaffWorkspace({
   onLogout: () => void;
 }) {
   const [tab, setTab] = useState("assign");
-  const [rooms, setRooms] = useState<RoomItem[]>(FALLBACK_ROOMS);
-  const [sessions, setSessions] = useState<EnrichedSession[]>(FALLBACK_SESSIONS);
+  const [rooms, setRooms] = useState<RoomItem[]>([]);
+  const [sessions, setSessions] = useState<EnrichedSession[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const requestId = useRef(0);
   const [settings, setSettings] = useState<SystemSettingsData | null>(null);
   const [toast, setToast] = useState<{ t: "r" | "a" | "g"; m: string } | null>(null);
+
+  useEffect(() => {
+    if (tab === "governance") setTab("dashboard");
+  }, [tab]);
 
   const flash = (t: "r" | "a" | "g", m: string) => {
     setToast({ t, m });
@@ -1711,18 +1969,25 @@ export function StaffWorkspace({
   };
 
   const reloadAll = async () => {
-    if (!online) return;
+    const id = ++requestId.current;
+    setLoadFailed(false);
+    if (!online) { setLoadFailed(true); return; }
     try {
       const [rm, tt, cfg] = await Promise.all([
         apiFetch<RoomItem[]>("/api/rooms"),
         apiFetch<{ sessions: EnrichedSession[] }>("/api/lookup/timetable"),
         apiFetch<SystemSettingsData>("/api/settings"),
       ]);
+      if (id !== requestId.current) return;
       setRooms(rm);
       setSessions(tt.sessions);
       setSettings(cfg);
     } catch {
-      // Keep fallback
+      if (id !== requestId.current) return;
+      setRooms([]);
+      setSessions([]);
+      setSettings(null);
+      setLoadFailed(true);
     }
   };
 
@@ -1737,7 +2002,6 @@ export function StaffWorkspace({
     ["approve", "Duyệt đổi phòng", "Approvals", "check"],
     ["catalog", "Phòng & Lớp", "Rooms & Classes", "grid"],
     ["export", "Xuất Excel", "Export", "list"],
-    ["governance", "Cấu hình & Log", "Closure & Audit", "cog"],
   ];
   if (user.role === "ADMIN") {
     navItems.push(["users", "Tài khoản RBAC", "User Admin", "shield"]);
@@ -1802,8 +2066,11 @@ export function StaffWorkspace({
       </header>
 
       <main className="mx-auto max-w-[1220px] p-4 pb-28 lg:p-8">
+        {loadFailed ? (
+          <div role="alert">Không thể tải dữ liệu quản trị. <Btn onClick={reloadAll}>Thử lại</Btn></div>
+        ) : !settings ? <p role="status">Đang tải dữ liệu...</p> : <>
         {tab === "dashboard" && (
-          <DashboardTab online={online} sessions={sessions} rooms={rooms} onRefreshAll={reloadAll} flash={flash} />
+          <DashboardTab online={online} isAdmin={user.role === "ADMIN"} sessions={sessions} rooms={rooms} onRefreshAll={reloadAll} flash={flash} />
         )}
         {tab === "import" && (
           <ImportTKBTab online={online} settings={settings} onImported={reloadAll} flash={flash} />
@@ -1814,10 +2081,8 @@ export function StaffWorkspace({
         {tab === "approve" && <ApproveTab online={online} onReload={reloadAll} flash={flash} />}
         {tab === "catalog" && <CatalogTab online={online} rooms={rooms} onReload={reloadAll} flash={flash} />}
         {tab === "export" && <ExportTab online={online} rooms={rooms} flash={flash} />}
-        {tab === "governance" && (
-          <GovernanceTab online={online} settings={settings} onReloadSettings={reloadAll} flash={flash} />
-        )}
         {tab === "users" && user.role === "ADMIN" && <UsersAdminTab online={online} flash={flash} />}
+        </>}
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden">

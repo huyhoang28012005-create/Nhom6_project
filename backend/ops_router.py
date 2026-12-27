@@ -1580,3 +1580,31 @@ def trigger_demo_seed(
 ):
     info = seed_demo_dataset(db, reset=reset)
     return {"message": "Đã đồng bộ dữ liệu mẫu thành công", **info}
+
+
+@ops_router.post("/admin/reset-data", summary="Xóa dữ liệu nghiệp vụ, giữ nguyên tài khoản và cấu hình")
+def reset_business_data(
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+):
+    deleted = {
+        "notification_reads": db.query(NotificationRead).delete(synchronize_session=False),
+        "notifications": db.query(Notification).delete(synchronize_session=False),
+        "room_change_requests": db.query(RoomChangeRequest).delete(synchronize_session=False),
+        "room_bookings": db.query(RoomBooking).delete(synchronize_session=False),
+        "issue_reports": db.query(IssueReport).delete(synchronize_session=False),
+        "student_enrollments": db.query(StudentEnrollment).delete(synchronize_session=False),
+        "timetable_sessions": db.query(TimetableSession).delete(synchronize_session=False),
+        "course_classes": db.query(CourseClass).delete(synchronize_session=False),
+        "rooms": db.query(Room).delete(synchronize_session=False),
+    }
+    write_audit_log(
+        db,
+        admin_user,
+        action="RESET_DATA",
+        target="CAMS business data",
+        new_value="0",
+        reason="Admin reset toàn bộ dữ liệu nghiệp vụ",
+    )
+    db.commit()
+    return {"message": "Đã xóa dữ liệu nghiệp vụ", "deleted": deleted}
