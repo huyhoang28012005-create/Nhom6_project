@@ -44,7 +44,7 @@ from teacher_timetable_service import (
     read_teacher_timetable_excel,
     render_teacher_timetable_export,
 )
-from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
+from models import CourseClass, ExportHistory, Notification, Room, RoomBooking, TimetableSession
 from room_import_service import read_room_catalog_excel
 from ops_router import (
     WEEKDAY_LABELS,
@@ -1047,15 +1047,16 @@ def export_timetable_excel(
     building: Optional[str] = Query(default=None),
     weekday: Optional[int] = Query(default=None, ge=1, le=7),
     db: Session = Depends(get_db),
-    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     query = (
         db.query(TimetableSession, CourseClass, Room)
         .join(CourseClass, TimetableSession.class_id == CourseClass.id)
         .outerjoin(Room, TimetableSession.room_id == Room.id)
     )
-    if building and building != "Tất cả":
-        query = query.filter(Room.building.ilike(f"%{building.strip()}%"))
+    normalized_building = building.strip() if building and building != "Tất cả" else None
+    if normalized_building:
+        query = query.filter(Room.building.ilike(f"%{normalized_building}%"))
 
     if weekday is not None:
         query = query.filter(TimetableSession.weekday == weekday)
@@ -1065,8 +1066,50 @@ def export_timetable_excel(
         payload, media_type, filename = render_teacher_timetable_export(sessions, db, fmt=fmt)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    db.add(
+        ExportHistory(
+            filename=filename,
+            fmt=fmt,
+            building_filter=normalized_building,
+            weekday_filter=weekday,
+            row_count=len(sessions),
+            exported_by=current_user.full_name,
+            exported_role=current_user.role,
+        )
+    )
+    db.commit()
+
     return StreamingResponse(
         BytesIO(payload),
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@app.get("/api/timetable/exports", summary="Lịch sử xuất file Thời khóa biểu")
+def list_export_history(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    rows = (
+        db.query(ExportHistory)
+        .order_by(ExportHistory.created_at.desc(), ExportHistory.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "filename": r.filename,
+            "fmt": r.fmt,
+            "building_filter": r.building_filter or "Tất cả tòa nhà",
+            "weekday_label": WEEKDAY_LABELS.get(r.weekday_filter, "Tất cả các ngày") if r.weekday_filter else "Tất cả các ngày",
+            "row_count": r.row_count,
+            "exported_by": r.exported_by,
+            "exported_role": r.exported_role,
+            "created_at": r.created_at.strftime("%d/%m/%Y %H:%M:%S") if r.created_at else "",
+        }
+        for r in rows
+    ]

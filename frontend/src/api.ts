@@ -149,6 +149,18 @@ export interface NotificationItem {
   created_at: string;
 }
 
+export interface ExportHistoryItem {
+  id: number;
+  filename: string;
+  fmt: string;
+  building_filter: string;
+  weekday_label: string;
+  row_count: number;
+  exported_by: string;
+  exported_role: string;
+  created_at: string;
+}
+
 export interface StatsOverview {
   total_rooms: number;
   total_classes: number;

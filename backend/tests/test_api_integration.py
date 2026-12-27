@@ -1479,3 +1479,24 @@ def test_unselected_pending_session_reserves_lecturer(client: TestClient):
         assert not result["applied"] and not result["assigned"]
         assert result["unassigned"][0]["reasons"][0]["code"] == "LECTURER_TIME_CONFLICT"
     assert client.get(f"/api/timetable/sessions/{selected['id']}").json()["room_id"] is None
+
+
+def test_timetable_export_records_history(client: TestClient):
+    sv_h = auth_header(client, "sv_minhanh")
+    assert client.get("/api/timetable/exports", headers=sv_h).status_code == 403
+
+    off_h = auth_header(client, "officer01")
+    before = client.get("/api/timetable/exports", headers=off_h)
+    assert before.status_code == 200
+    assert before.json() == []
+
+    exported = client.get("/api/timetable/export?fmt=csv", headers=off_h)
+    assert exported.status_code == 200
+
+    after = client.get("/api/timetable/exports", headers=off_h)
+    assert after.status_code == 200
+    items = after.json()
+    assert len(items) == 1
+    assert items[0]["fmt"] == "csv"
+    assert items[0]["exported_role"] == "OFFICER"
+    assert items[0]["row_count"] > 0

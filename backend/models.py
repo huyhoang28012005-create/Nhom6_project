@@ -244,3 +244,19 @@ class NotificationRead(Base):
     )
 
     read_at = Column(DateTime, nullable=False, default=utcnow)
+
+
+class ExportHistory(Base):
+    """Lưu lịch sử các lần xuất file Thời khóa biểu (Excel/CSV)."""
+
+    __tablename__ = "export_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    filename = Column(String(200), nullable=False)
+    fmt = Column(String(10), nullable=False)
+    building_filter = Column(String(150), nullable=True)
+    weekday_filter = Column(Integer, nullable=True)
+    row_count = Column(Integer, nullable=False, default=0)
+    exported_by = Column(String(100), nullable=False)
+    exported_role = Column(String(30), nullable=False)
+    created_at = Column(DateTime, default=utcnow, index=True)

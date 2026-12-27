@@ -9,6 +9,7 @@ import {
   type ChangeRequestItem,
   type CourseClassItem,
   type EnrichedSession,
+  type ExportHistoryItem,
   type Role,
   type RoomItem,
   type StatsOverview,
@@ -1429,8 +1430,27 @@ function ExportTab({
   const [weekday, setWeekday] = useState("");
   const [building, setBuilding] = useState("Tất cả");
   const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<ExportHistoryItem[]>([]);
+  const [loadingHist, setLoadingHist] = useState(false);
 
   const buildings = ["Tất cả", ...Array.from(new Set(rooms.map((r) => r.building)))];
+
+  const loadHistory = async () => {
+    if (!online) return;
+    setLoadingHist(true);
+    try {
+      const items = await apiFetch<ExportHistoryItem[]>("/api/timetable/exports?limit=50");
+      setHistory(items);
+    } catch {
+      // Ignore transient error
+    } finally {
+      setLoadingHist(false);
+    }
+  };
+
+  useEffect(() => {
+    loadHistory();
+  }, [online]);
 
   const handleExport = async () => {
     if (!online) {
@@ -1443,6 +1463,7 @@ function ExportTab({
       if (weekday) q.set("weekday", weekday);
       if (building !== "Tất cả") q.set("building", building);
       await downloadFromApi(`/api/timetable/export?${q.toString()}`, `CAMS_timetable_export.${fmt}`);
+      await loadHistory();
       flash("g", `Đã xuất và tải xuống CAMS_timetable_export.${fmt}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Xuất file thất bại");
@@ -1452,8 +1473,31 @@ function ExportTab({
   };
 
   return (
-    <div className="space-y-5">
-      <h1 className="text-[28px] font-bold">Xuất Bảng Xếp phòng hoàn chỉnh</h1>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-[28px] font-bold">Xuất Bảng Xếp phòng hoàn chỉnh</h1>
+        <p className="text-sm text-mute">
+          Tải xuống thời khóa biểu chính thức dạng Excel hoặc CSV để phát hành, báo cáo và lưu trữ
+        </p>
+      </div>
+
+      {/* Vai trò & mục đích chức năng */}
+      <Card className="!p-5 border border-blue-100 bg-blue-50/50 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-navy font-semibold">
+            <I n="list" s={18} />
+            <span>Vai trò của chức năng Xuất Excel</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Chip t="r">ADMIN</Chip>
+            <Chip t="y">OFFICER</Chip>
+          </div>
+        </div>
+        <p className="text-sm text-mute">
+          Dùng để kết xuất bảng xếp phòng và thời khóa biểu sau khi hoàn tất phân bổ thành tệp <b>.xlsx</b> (giữ mẫu chuẩn của giảng viên) hoặc <b>.csv</b> phục vụ gửi khoa/bộ môn, in ấn, công bố và lưu trữ học kỳ. Mọi lần xuất đều được hệ thống tự động ghi lại trong bảng lịch sử bên dưới.
+        </p>
+      </Card>
+
       <Card className="grid gap-4 md:grid-cols-3">
         <Field label="Ngày học">
           <select className={inp} value={weekday} onChange={(e) => setWeekday(e.target.value)}>
@@ -1495,6 +1539,59 @@ function ExportTab({
             Tải xuống Thời khóa biểu chính thức
           </Btn>
         </div>
+      </Card>
+
+      <Card className="overflow-x-auto !p-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 p-6 pb-3">
+          <div>
+            <h2 className="text-lg font-semibold">Lịch sử xuất file</h2>
+            <p className="text-xs text-mute">Theo dõi các lần xuất bảng xếp phòng theo thời gian, bộ lọc, số buổi học và người thực hiện</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Chip t="b">{history.length} lượt xuất</Chip>
+            <Btn v="s" className="!h-9 !px-3 !text-xs" loading={loadingHist} onClick={loadHistory}>
+              <I n="hist" s={14} />
+              Làm mới
+            </Btn>
+          </div>
+        </div>
+        {history.length === 0 ? (
+          <div className="px-6 pb-6">
+            <Empty t="Chưa có lịch sử xuất file" d="Nhấn “Tải xuống Thời khóa biểu chính thức” để tạo bản xuất đầu tiên." />
+          </div>
+        ) : (
+          <table className="w-full min-w-[780px] text-left text-xs">
+            <thead className="bg-soft uppercase text-mute">
+              <tr>
+                <th className="px-4 py-2.5">Thời gian xuất</th>
+                <th className="px-4 py-2.5">Tên file</th>
+                <th className="px-4 py-2.5">Định dạng</th>
+                <th className="px-4 py-2.5">Bộ lọc áp dụng</th>
+                <th className="px-4 py-2.5">Số buổi học</th>
+                <th className="px-4 py-2.5">Người xuất</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((item) => (
+                <tr key={item.id} className="border-t border-slate-100 hover:bg-soft/40">
+                  <td className="px-4 py-3 whitespace-nowrap text-mute">{item.created_at}</td>
+                  <td className="px-4 py-3 font-semibold text-navy">{item.filename}</td>
+                  <td className="px-4 py-3">
+                    <Chip t={item.fmt === "xlsx" ? "g" : "b"}>{item.fmt.toUpperCase()}</Chip>
+                  </td>
+                  <td className="px-4 py-3 text-mute">
+                    {item.building_filter} · {item.weekday_label}
+                  </td>
+                  <td className="px-4 py-3 font-medium">{item.row_count} buổi</td>
+                  <td className="px-4 py-3">
+                    <span className="font-medium text-ink">{item.exported_by}</span>{" "}
+                    <Chip t={item.exported_role === "ADMIN" ? "r" : "y"}>{item.exported_role}</Chip>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </Card>
     </div>
   );
