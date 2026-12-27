@@ -1381,7 +1381,7 @@ def trigger_demo_seed(
 @ops_router.post("/admin/reset-data", summary="Xóa toàn bộ lịch đã xếp, giữ nguyên phòng học và các tài nguyên khác")
 def reset_business_data(
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+    admin_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     deleted = {
         "room_change_requests": db.query(RoomChangeRequest).delete(synchronize_session=False),

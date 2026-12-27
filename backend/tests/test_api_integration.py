@@ -80,7 +80,7 @@ def test_auth_and_rbac_4_roles(client: TestClient):
     gv_h = auth_header(client, "gv_an")
     assert client.post("/api/allocation/run", json={"apply": False}, headers=gv_h).status_code == 403
 
-    # Cán bộ Đào tạo -> được tạo phòng nhưng không được xem danh sách tài khoản Admin (403)
+    # Cán bộ Đào tạo -> có quyền tương đương Admin (tạo phòng, quản lý tài khoản)
     off_h = auth_header(client, "officer01")
     r_off = client.post(
         "/api/rooms",
@@ -88,7 +88,8 @@ def test_auth_and_rbac_4_roles(client: TestClient):
         headers=off_h,
     )
     assert r_off.status_code == 201
-    assert client.get("/api/auth/users", headers=off_h).status_code == 403
+    assert client.get("/api/auth/users", headers=off_h).status_code == 200
+    assert client.get("/api/auth/users", headers=sv_h).status_code == 403
 
     # Admin -> toàn quyền ADM-01 (xem, tạo, khóa/mở khóa, cấp lại mật khẩu)
     adm_h = auth_header(client, "admin")
@@ -137,12 +138,13 @@ def test_admin_can_reset_schedules_and_other_resources_are_preserved(client: Tes
     stats_before = client.get("/api/stats/overview", headers=auth_header(client, "admin")).json()
     assert len(rooms_before) > 0
 
-    officer_headers = auth_header(client, "officer01")
-    assert client.post("/api/admin/reset-data", headers=officer_headers).status_code == 403
+    student_headers = auth_header(client, "sv_minhanh")
+    assert client.post("/api/admin/reset-data", headers=student_headers).status_code == 403
 
-    admin_headers = auth_header(client, "admin")
-    response = client.post("/api/admin/reset-data", headers=admin_headers)
+    officer_headers = auth_header(client, "officer01")
+    response = client.post("/api/admin/reset-data", headers=officer_headers)
     assert response.status_code == 200, response.text
+    admin_headers = auth_header(client, "admin")
     deleted = response.json()["deleted"]
     assert deleted["course_classes"] > 0
     assert deleted["timetable_sessions"] > 0

@@ -1826,7 +1826,7 @@ export function StaffWorkspace({
     ["catalog", "Phòng & Lớp", "Rooms & Classes", "grid"],
     ["export", "Xuất Excel", "Export", "list"],
   ];
-  if (user.role === "ADMIN") {
+  if (user.role === "ADMIN" || user.role === "OFFICER") {
     navItems.push(["users", "Tài khoản RBAC", "User Admin", "shield"]);
   }
 
@@ -1893,7 +1893,7 @@ export function StaffWorkspace({
           <div role="alert">Không thể tải dữ liệu quản trị. <Btn onClick={reloadAll}>Thử lại</Btn></div>
         ) : !loaded ? <p role="status">Đang tải dữ liệu...</p> : <>
         {tab === "dashboard" && (
-          <DashboardTab online={online} isAdmin={user.role === "ADMIN"} sessions={sessions} rooms={rooms} onRefreshAll={reloadAll} flash={flash} />
+          <DashboardTab online={online} isAdmin={user.role === "ADMIN" || user.role === "OFFICER"} sessions={sessions} rooms={rooms} onRefreshAll={reloadAll} flash={flash} />
         )}
         {tab === "import" && (
           <ImportTKBTab online={online} onImported={reloadAll} flash={flash} />
@@ -1904,7 +1904,7 @@ export function StaffWorkspace({
         {tab === "approve" && <ApproveTab online={online} onReload={reloadAll} flash={flash} />}
         {tab === "catalog" && <CatalogTab online={online} rooms={rooms} onReload={reloadAll} flash={flash} />}
         {tab === "export" && <ExportTab online={online} rooms={rooms} flash={flash} />}
-        {tab === "users" && user.role === "ADMIN" && <UsersAdminTab online={online} flash={flash} />}
+        {tab === "users" && (user.role === "ADMIN" || user.role === "OFFICER") && <UsersAdminTab online={online} flash={flash} />}
         </>}
       </main>
 

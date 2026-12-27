@@ -481,10 +481,10 @@ def get_my_profile(current_user: User = Depends(get_current_user)):
     return current_user
 
 
-@auth_router.get("/users", response_model=List[UserResponse], summary="Danh sách tài khoản (Chỉ Admin)")
+@auth_router.get("/users", response_model=List[UserResponse], summary="Danh sách tài khoản (Admin & Officer)")
 def list_users(
     db: Session = Depends(get_db),
-    _: User = Depends(require_role([ROLE_ADMIN])),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     return db.query(User).order_by(User.id).all()
 
@@ -493,12 +493,12 @@ def list_users(
     "/users",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Tạo tài khoản mới (ADM-01 - Chỉ Admin)",
+    summary="Tạo tài khoản mới (ADM-01 - Admin & Officer)",
 )
 def create_user_by_admin(
     body: UserCreate,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+    admin_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     role = body.role.strip().upper()
     if role not in ALL_ROLES:
@@ -533,13 +533,13 @@ def create_user_by_admin(
 @auth_router.put(
     "/users/{user_id}",
     response_model=UserResponse,
-    summary="Cập nhật thông tin & phân quyền tài khoản (ADM-01 - Chỉ Admin)",
+    summary="Cập nhật thông tin & phân quyền tài khoản (ADM-01 - Admin & Officer)",
 )
 def update_user_by_admin(
     user_id: int,
     body: UserUpdate,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+    admin_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -559,8 +559,8 @@ def update_user_by_admin(
         role = body.role.strip().upper()
         if role not in ALL_ROLES:
             raise HTTPException(status_code=422, detail=f"Vai trò phải thuộc {ALL_ROLES}")
-        if user.id == admin_user.id and role != ROLE_ADMIN:
-            raise HTTPException(status_code=409, detail="Không thể tự hạ quyền Admin của chính mình")
+        if user.id == admin_user.id and role != user.role:
+            raise HTTPException(status_code=409, detail="Không thể tự đổi vai trò của chính mình")
         user.role = role
 
     if body.is_active is not None:
@@ -586,13 +586,13 @@ def update_user_by_admin(
 
 @auth_router.post(
     "/users/{user_id}/reset-password",
-    summary="Cấp lại mật khẩu người dùng (ADM-01 - Chỉ Admin)",
+    summary="Cấp lại mật khẩu người dùng (ADM-01 - Admin & Officer)",
 )
 def reset_user_password(
     user_id: int,
     body: PasswordResetRequest,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+    admin_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -605,12 +605,12 @@ def reset_user_password(
 @auth_router.patch(
     "/users/{user_id}/toggle-active",
     response_model=UserResponse,
-    summary="Khóa / Mở khóa tài khoản (ADM-01 - Chỉ Admin)",
+    summary="Khóa / Mở khóa tài khoản (ADM-01 - Admin & Officer)",
 )
 def toggle_user_active(
     user_id: int,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+    admin_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
