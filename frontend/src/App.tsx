@@ -291,12 +291,18 @@ function HomeView({
   sessions,
   notifications,
   go,
+  onQuickSearch,
 }: {
   user: AuthUser;
   sessions: EnrichedSession[];
   notifications: NotificationItem[];
   go: (p: string) => void;
+  onQuickSearch: (filter: { useDate: string; weekday: number; shift: number }) => void;
 }) {
+  const today = localToday();
+  const [quickDate, setQuickDate] = useState(today);
+  const [quickWeekday, setQuickWeekday] = useState(isoWeekday(today));
+  const [quickShift, setQuickShift] = useState(1);
   const roomChangeAlerts = notifications.filter((n) => n.category.includes("Đổi phòng") || n.category.includes("Xếp phòng"));
   const assignedCount = sessions.filter((s) => s.room_code).length;
   const unassignedCount = sessions.length - assignedCount;
@@ -438,27 +444,80 @@ function HomeView({
           )}
         </Card>
 
-        <Card className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Thông báo mới</h2>
-            <Btn v="g" className="!h-8 !px-2 !text-xs" onClick={() => go("notif")}>
-              Tất cả
-            </Btn>
-          </div>
-          {notifications.length === 0 ? (
-            <Empty t="Chưa có thông báo" d="Mọi biến động phòng học và kết quả duyệt sẽ hiện tại đây." />
-          ) : (
-            notifications.slice(0, 4).map((n) => (
-              <div key={n.id} className={`rounded-xl p-3 text-xs ${n.is_unread ? "border border-brand/20 bg-blue-50" : "bg-soft/60"}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <Chip t={n.tone}>{n.category}</Chip>
-                  {n.is_unread && <span className="size-2 rounded-full bg-brand" />}
+        <div className="space-y-6">
+          <Card className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">Thông báo mới</h2>
+              <Btn v="g" className="!h-8 !px-2 !text-xs" onClick={() => go("notif")}>
+                Tất cả
+              </Btn>
+            </div>
+            {notifications.length === 0 ? (
+              <Empty t="Chưa có thông báo" d="Mọi biến động phòng học và kết quả duyệt sẽ hiện tại đây." />
+            ) : (
+              notifications.slice(0, 4).map((n) => (
+                <div key={n.id} className={`rounded-xl p-3 text-xs ${n.is_unread ? "border border-brand/20 bg-blue-50" : "bg-soft/60"}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <Chip t={n.tone}>{n.category}</Chip>
+                    {n.is_unread && <span className="size-2 rounded-full bg-brand" />}
+                  </div>
+                  <p className="mt-1.5 text-ink">{n.message}</p>
                 </div>
-                <p className="mt-1.5 text-ink">{n.message}</p>
-              </div>
-            ))
-          )}
-        </Card>
+              ))
+            )}
+          </Card>
+
+          <Card className="space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="grid size-8 place-items-center rounded-lg bg-blue-50 text-navy">
+                <I n="search" s={16} />
+              </span>
+              <h2 className="text-lg font-semibold">Tìm nhanh phòng trống</h2>
+            </div>
+            <div className="space-y-2.5">
+              {user.role === "LECTURER" ? (
+                <select className={inp} value={quickWeekday} onChange={(e) => setQuickWeekday(Number(e.target.value))}>
+                  {DAYS.map((d) => (
+                    <option key={d.v} value={d.v}>
+                      {d.l}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="date"
+                  min={today}
+                  className={inp}
+                  value={quickDate}
+                  onChange={(e) => {
+                    if (e.target.value) setQuickDate(e.target.value);
+                  }}
+                />
+              )}
+              <select className={inp} value={quickShift} onChange={(e) => setQuickShift(Number(e.target.value))}>
+                <option value={1}>Ca 1 (07:00 – 09:30)</option>
+                <option value={2}>Ca 2 (09:45 – 12:00)</option>
+                <option value={3}>Ca 3 (13:00 – 15:30)</option>
+                <option value={4}>Ca 4 (15:45 – 18:00)</option>
+                <option value={5}>Ca 5 (18:15 – 20:15)</option>
+                <option value={6}>Ca 6 (20:20 – 21:50)</option>
+              </select>
+              <Btn
+                className="w-full"
+                onClick={() =>
+                  onQuickSearch({
+                    useDate: quickDate,
+                    weekday: user.role === "LECTURER" ? quickWeekday : isoWeekday(quickDate),
+                    shift: quickShift,
+                  })
+                }
+              >
+                <I n="search" s={16} />
+                Tìm phòng ngay
+              </Btn>
+            </div>
+          </Card>
+        </div>
       </div>
     </div>
   );
@@ -636,18 +695,27 @@ function ScheduleView({
 function SearchRoomsView({
   online,
   userRole,
+  initialFilter,
   onPickRoom,
 }: {
   online: boolean;
   userRole: Role;
+  initialFilter: { useDate: string; weekday: number; shift: number } | null;
   onPickRoom: (r: RoomItem, mode: "detail" | "book") => void;
 }) {
   const today = localToday();
   const useSpecificDate = userRole !== "LECTURER";
-  const [useDate, setUseDate] = useState(today);
-  const [weekday, setWeekday] = useState(isoWeekday(today));
+  const [useDate, setUseDate] = useState(initialFilter?.useDate || today);
+  const [weekday, setWeekday] = useState(initialFilter?.weekday || isoWeekday(today));
   const lookupWeekday = useSpecificDate ? isoWeekday(useDate) : weekday;
-  const [shift, setShift] = useState(1);
+  const [shift, setShift] = useState(initialFilter?.shift || 1);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setUseDate(initialFilter.useDate);
+    setWeekday(initialFilter.weekday);
+    setShift(initialFilter.shift);
+  }, [initialFilter]);
   const [building, setBuilding] = useState("Tất cả");
   const [minCap, setMinCap] = useState(10);
   const [roomType, setRoomType] = useState("Tất cả");
@@ -1001,116 +1069,232 @@ function ActionFormView({
   };
 
   if (user.role === "LECTURER") {
+    const requestedRoom = suitableRooms.find((r) => String(r.id) === targetRoomId) || null;
+    const progress = [
+      Boolean(chosenSession),
+      Boolean(requestedRoom),
+      reason.trim().length >= 5,
+    ];
     return (
       <div className="space-y-5">
         <div>
           <h1 className="text-2xl font-bold sm:text-[28px]">Gửi đơn xin đổi phòng dạy trực tuyến (LEC-03)</h1>
           <p className="text-xs text-mute">Hệ thống tự động gợi ý các phòng đủ sức chứa cho lớp học phần của bạn</p>
         </div>
-        <Card className="max-w-2xl space-y-4">
-          <form onSubmit={submitLecturerChange} className="space-y-4">
-            <Field label="Chọn lớp / buổi giảng dạy cần đổi phòng">
-              <select className={inp} value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
-                {sessions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.class_code} · {s.course_name} ({s.student_count} SV) — {s.weekday_label} {s.shift_label} [Hiện tại:{" "}
-                    {s.room_code || "Chưa gán"}]
-                  </option>
+        <div className="flex gap-2">
+          {["1. Chọn buổi dạy", "2. Chọn phòng mới", "3. Nêu lý do & Gửi"].map((label, idx) => (
+            <div key={label} className="flex flex-1 flex-col gap-1">
+              <i className={`h-1.5 rounded-full transition ${progress[idx] ? "bg-navy" : "bg-slate-200"}`} />
+              <span className={`text-xs ${progress[idx] ? "font-semibold text-navy" : "text-mute"}`}>{label}</span>
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Card className="space-y-4 lg:col-span-2">
+            <form onSubmit={submitLecturerChange} className="space-y-4">
+              <Field label="Chọn lớp / buổi giảng dạy cần đổi phòng">
+                <select className={inp} value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
+                  {sessions.length === 0 && <option value="">— Chưa có buổi giảng dạy —</option>}
+                  {sessions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.class_code} · {s.course_name} ({s.student_count} SV) — {s.weekday_label} {s.shift_label} [Hiện tại:{" "}
+                      {s.room_code || "Chưa gán"}]
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Phòng mới mong muốn (Đã lọc phòng đủ sức chứa)">
+                <select className={inp} value={targetRoomId} onChange={(e) => setTargetRoomId(e.target.value)}>
+                  <option value="">— Chọn phòng đề nghị —</option>
+                  {suitableRooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.room_code} ({r.building}) · {r.capacity} chỗ · {roomTypeLabel(r.room_type)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Lý do xin đổi phòng (Thiết bị hỏng, sĩ số tăng, sự cố kỹ thuật...)">
+                <textarea
+                  rows={4}
+                  className={`${inp} h-auto py-2`}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="VD: Máy chiếu phòng hiện tại bị mờ, xin chuyển sang phòng có máy chiếu rõ hơn..."
+                />
+              </Field>
+              {err && <p className="rounded-lg bg-red-50 p-2.5 text-xs font-semibold text-red-600">{err}</p>}
+              <Btn type="submit" loading={busy} disabled={!sessions.length}>
+                Gửi đơn lên Phòng Đào tạo
+              </Btn>
+            </form>
+          </Card>
+
+          <Card className="space-y-3 self-start">
+            <Photo src={roomImageByType(requestedRoom?.room_type || chosenSession?.room_type)} c="aspect-video w-full rounded-xl" />
+            <div>
+              <h3 className="font-bold text-navy">
+                {requestedRoom ? `Phòng đề nghị: ${requestedRoom.room_code}` : "Tóm tắt đơn xin đổi phòng"}
+              </h3>
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-mute">
+                <I n="pin" s={14} />
+                {requestedRoom ? `${requestedRoom.building}${requestedRoom.floor ? ` · Tầng ${requestedRoom.floor}` : ""}` : "Chọn phòng mới để xem chi tiết"}
+              </p>
+            </div>
+            <dl className="space-y-2 border-t border-slate-100 pt-3 text-xs">
+              <div className="flex justify-between gap-2">
+                <dt className="text-mute">Lớp học phần</dt>
+                <dd className="font-semibold text-right">{chosenSession ? chosenSession.class_code : "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-mute">Lịch dạy</dt>
+                <dd className="font-semibold text-right">
+                  {chosenSession ? `${chosenSession.weekday_label} · ${chosenSession.shift_label}` : "—"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-mute">Sĩ số lớp</dt>
+                <dd className="font-semibold">{chosenSession ? `${chosenSession.student_count} SV` : "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-mute">Phòng hiện tại</dt>
+                <dd className="font-semibold">{chosenSession?.room_code || "Chưa gán"}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-mute">Sức chứa mới</dt>
+                <dd className="font-semibold text-green-700">
+                  {requestedRoom ? `${requestedRoom.capacity} chỗ` : "—"}
+                </dd>
+              </div>
+            </dl>
+            {requestedRoom?.equipment && (
+              <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
+                {requestedRoom.equipment.split(",").filter(Boolean).map((eq) => (
+                  <Chip key={eq} t="b">{eq.trim()}</Chip>
                 ))}
-              </select>
-            </Field>
-            <Field label="Phòng mới mong muốn (Đã lọc phòng đủ sức chứa)">
-              <select className={inp} value={targetRoomId} onChange={(e) => setTargetRoomId(e.target.value)}>
-                <option value="">— Chọn phòng đề nghị —</option>
-                {suitableRooms.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.room_code} ({r.building}) · {r.capacity} chỗ · {roomTypeLabel(r.room_type)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Lý do xin đổi phòng (Thiết bị hỏng, sĩ số tăng, sự cố kỹ thuật...)">
-              <textarea
-                rows={4}
-                className={`${inp} h-auto py-2`}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="VD: Máy chiếu phòng hiện tại bị mờ, xin chuyển sang phòng có máy chiếu rõ hơn..."
-              />
-            </Field>
-            {err && <p className="text-xs font-semibold text-red-600">{err}</p>}
-            <Btn type="submit" loading={busy}>
-              Gửi đơn lên Phòng Đào tạo
-            </Btn>
-          </form>
-        </Card>
+              </div>
+            )}
+          </Card>
+        </div>
       </div>
     );
   }
 
+  const bookingProgress = [
+    Boolean(bookingRoom),
+    Boolean(useDate && shiftLabel),
+    Number(count) >= 1 && (!bookingRoom || Number(count) <= bookingRoom.capacity),
+    reason.trim().length >= 10,
+  ];
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold sm:text-[28px]">Đặt phòng tự học / Thảo luận nhóm</h1>
         <p className="text-xs text-mute">Gửi đề xuất đặt phòng học nhóm hoặc phòng đọc thư viện</p>
       </div>
-      <Card className="max-w-2xl space-y-4">
-        <form onSubmit={submitStudentBooking} className="space-y-4">
-          <Field label="Chọn phòng học">
-            <select
-              className={inp}
-              value={targetRoomId || (rooms[0]?.id ? String(rooms[0].id) : "")}
-              onChange={(e) => setTargetRoomId(e.target.value)}
-            >
-              {rooms.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.room_code} ({r.building}) · Tối đa {r.capacity} chỗ
-                </option>
-              ))}
-            </select>
-          </Field>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Ngày sử dụng">
-              <input type="date" required min={today} className={inp} value={useDate} onChange={(e) => setUseDate(e.target.value)} />
-            </Field>
-            <Field label="Ca đăng ký">
-              <select className={inp} value={shiftLabel} onChange={(e) => setShiftLabel(e.target.value)}>
-                <option>Ca 1 · 07:00</option>
-                <option>Ca 2 · 09:45</option>
-                <option>Ca 3 · 13:00</option>
-                <option>Ca 4 · 15:45</option>
-                <option>Ca 5 · 18:15</option>
-                <option>Ca 6 · 20:20</option>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {["1. Chọn phòng", "2. Ngày & Ca", "3. Số người", "4. Mục đích & Gửi"].map((label, idx) => (
+          <div key={label} className="flex flex-col gap-1">
+            <i className={`h-1.5 rounded-full transition ${bookingProgress[idx] ? "bg-navy" : "bg-slate-200"}`} />
+            <span className={`text-xs ${bookingProgress[idx] ? "font-semibold text-navy" : "text-mute"}`}>{label}</span>
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card className="space-y-4 lg:col-span-2">
+          <form onSubmit={submitStudentBooking} className="space-y-4">
+            <Field label="Chọn phòng học">
+              <select
+                className={inp}
+                value={targetRoomId || (rooms[0]?.id ? String(rooms[0].id) : "")}
+                onChange={(e) => setTargetRoomId(e.target.value)}
+              >
+                {rooms.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.room_code} ({r.building}) · Tối đa {r.capacity} chỗ
+                  </option>
+                ))}
               </select>
             </Field>
-            <Field label="Số thành viên">
-              <input
-                type="number"
-                required
-                min={1}
-                max={bookingRoom?.capacity}
-                className={inp}
-                value={count}
-                onChange={(e) => setCount(e.target.value)}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Ngày sử dụng">
+                <input type="date" required min={today} className={inp} value={useDate} onChange={(e) => setUseDate(e.target.value)} />
+              </Field>
+              <Field label="Ca đăng ký">
+                <select className={inp} value={shiftLabel} onChange={(e) => setShiftLabel(e.target.value)}>
+                  <option>Ca 1 · 07:00</option>
+                  <option>Ca 2 · 09:45</option>
+                  <option>Ca 3 · 13:00</option>
+                  <option>Ca 4 · 15:45</option>
+                  <option>Ca 5 · 18:15</option>
+                  <option>Ca 6 · 20:20</option>
+                </select>
+              </Field>
+              <Field label="Số thành viên">
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={bookingRoom?.capacity}
+                  className={inp}
+                  value={count}
+                  onChange={(e) => setCount(e.target.value)}
+                />
+                {bookingRoom && <span className="text-xs text-mute">Tối đa {bookingRoom.capacity} người cho phòng này.</span>}
+              </Field>
+            </div>
+            <Field label="Mục đích học tập / họp nhóm (ít nhất 10 ký tự)">
+              <textarea
+                rows={3}
+                className={`${inp} h-auto py-2`}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="VD: Thảo luận nhóm đồ án môn Cơ sở dữ liệu"
               />
-              {bookingRoom && <span className="text-xs text-mute">Tối đa {bookingRoom.capacity} người cho phòng này.</span>}
             </Field>
+            {err && <p className="rounded-lg bg-red-50 p-2.5 text-xs font-semibold text-red-600">{err}</p>}
+            <Btn type="submit" loading={busy}>
+              Gửi yêu cầu đặt phòng
+            </Btn>
+          </form>
+        </Card>
+
+        <Card className="space-y-3 self-start">
+          <Photo src={roomImageByType(bookingRoom?.room_type)} c="aspect-video w-full rounded-xl" />
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-navy">{bookingRoom ? bookingRoom.room_code : "Chưa chọn phòng"}</h3>
+              {bookingRoom && <Chip t="b">{roomTypeLabel(bookingRoom.room_type)}</Chip>}
+            </div>
+            <p className="mt-0.5 flex items-center gap-1.5 text-xs text-mute">
+              <I n="pin" s={14} />
+              {bookingRoom ? `${bookingRoom.building}${bookingRoom.floor ? ` · Tầng ${bookingRoom.floor}` : ""}` : "—"}
+            </p>
           </div>
-          <Field label="Mục đích học tập / họp nhóm (ít nhất 10 ký tự)">
-            <textarea
-              rows={3}
-              className={`${inp} h-auto py-2`}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="VD: Thảo luận nhóm đồ án môn Cơ sở dữ liệu"
-            />
-          </Field>
-          {err && <p className="text-xs font-semibold text-red-600">{err}</p>}
-          <Btn type="submit" loading={busy}>
-            Gửi yêu cầu đặt phòng
-          </Btn>
-        </form>
-      </Card>
+          <dl className="space-y-2 border-t border-slate-100 pt-3 text-xs">
+            <div className="flex justify-between gap-2">
+              <dt className="text-mute">Ngày sử dụng</dt>
+              <dd className="font-semibold">{useDate || "—"}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-mute">Ca học</dt>
+              <dd className="font-semibold">{shiftLabel || "—"}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-mute">Số thành viên</dt>
+              <dd className="font-semibold">
+                {count || "—"} {bookingRoom ? `/ ${bookingRoom.capacity} chỗ` : ""}
+              </dd>
+            </div>
+          </dl>
+          {bookingRoom?.equipment && (
+            <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
+              {bookingRoom.equipment.split(",").filter(Boolean).map((eq) => (
+                <Chip key={eq} t="g">{eq.trim()}</Chip>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }
@@ -1719,6 +1903,32 @@ function ProfileView({
           </Card>
         </div>
       </div>
+
+      <Card className="space-y-2">
+        <div className="flex items-center gap-2 pb-1">
+          <span className="grid size-8 place-items-center rounded-lg bg-blue-50 text-navy">
+            <I n="help" s={16} />
+          </span>
+          <h3 className="font-semibold text-navy">Trợ giúp / Câu hỏi thường gặp</h3>
+        </div>
+        {(user.role === "LECTURER"
+          ? [
+              ["Làm sao để xin đổi phòng dạy?", "Vào mục Tìm phòng để xem phòng còn trống hoặc vào Xin đổi phòng, chọn buổi dạy, phòng đủ sức chứa và nhập lý do gửi Phòng Đào tạo."],
+              ["Khi nào đơn đổi phòng được áp dụng vào thời khóa biểu?", "Ngay khi Cán bộ Đào tạo hoặc Admin bấm Duyệt, hệ thống tự kiểm tra xung đột, cập nhật phòng mới trên TKB và gửi thông báo cho sinh viên."],
+              ["Làm sao để báo hỏng thiết bị trong lớp?", "Mở mục Báo sự cố, chọn phòng học và loại sự cố, mô tả tối thiểu 10 ký tự rồi gửi báo cáo."],
+            ]
+          : [
+              ["Làm sao để đặt phòng học nhóm?", "Vào mục Tìm phòng, chọn ngày và ca cần sử dụng, bấm Đặt phòng ở thẻ phòng đang trống rồi điền số thành viên và mục đích."],
+              ["Tôi có thể hủy yêu cầu đặt phòng không?", "Có. Vào mục Theo dõi đơn và bấm Hủy ở các yêu cầu còn ở trạng thái Chờ duyệt."],
+              ["Khi lịch học đổi phòng tôi có nhận được thông báo không?", "Có. Mọi thay đổi phòng hoặc kết quả duyệt đơn sẽ hiện ở mục Thông báo và ngay đầu Trang chủ."],
+            ]
+        ).map(([q, a]) => (
+          <details key={q} className="border-t border-slate-100 py-3">
+            <summary className="cursor-pointer text-sm font-medium text-ink">{q}</summary>
+            <p className="mt-1.5 text-sm text-mute">{a}</p>
+          </details>
+        ))}
+      </Card>
     </div>
   );
 }
@@ -1863,6 +2073,7 @@ export default function App() {
   const [personalState, setPersonalState] = useState<"loading" | "ready" | "error">("loading");
   const [retryPersonal, setRetryPersonal] = useState(0);
   const [selectedRoom, setSelectedRoom] = useState<RoomItem | null>(null);
+  const [quickSearch, setQuickSearch] = useState<{ useDate: string; weekday: number; shift: number } | null>(null);
   const [toast, setToast] = useState("");
 
   const showToast = (m: string) => {
@@ -2090,7 +2301,16 @@ export default function App() {
             <div role="alert">Không thể tải dữ liệu cá nhân. <Btn onClick={() => setRetryPersonal(n => n + 1)}>Thử lại</Btn></div>
           ) : <>
         {page === "home" && (
-          <HomeView user={user} sessions={mySessions} notifications={notifications} go={setPage} />
+          <HomeView
+            user={user}
+            sessions={mySessions}
+            notifications={notifications}
+            go={setPage}
+            onQuickSearch={(filter) => {
+              setQuickSearch(filter);
+              setPage("search");
+            }}
+          />
         )}
         {page === "schedule" && (
           <ScheduleView online={online} user={user} initialSessions={mySessions} />
@@ -2099,6 +2319,7 @@ export default function App() {
           <SearchRoomsView
             online={online}
             userRole={user.role}
+            initialFilter={quickSearch}
             onPickRoom={(r, m) => {
               setSelectedRoom(r);
               setPage(m);
