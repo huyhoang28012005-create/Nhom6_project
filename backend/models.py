@@ -70,6 +70,8 @@ class CourseClass(Base):
     )
 
     required_equipment = Column(Text, nullable=True)
+    # JSON metadata từ 22 cột template TKB của giảng viên.
+    teacher_metadata = Column(Text, nullable=True)
 
 
 class TimetableSession(Base):
@@ -105,6 +107,9 @@ class TimetableSession(Base):
         nullable=True,
         index=True,
     )
+
+    # JSON metadata theo từng dòng lịch: tiết, địa điểm, hình thức, ngôn ngữ, ghi chú.
+    teacher_metadata = Column(Text, nullable=True)
 
 
 class StudentEnrollment(Base):

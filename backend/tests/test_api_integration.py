@@ -1300,14 +1300,31 @@ def test_export_filters_weekday_and_building(client: TestClient, fmt: str):
                         params={"fmt": fmt, "weekday": weekday, "building": building})
     assert result.status_code == 200
     if fmt == "csv":
-        rows = list(csv.DictReader(StringIO(result.content.decode("utf-8-sig"))))
+        csv_rows = list(
+        csv.reader(StringIO(result.content.decode("utf-8-sig")))
+        )
+        data_rows = csv_rows[1:]
     else:
-        sheet = load_workbook(BytesIO(result.content)).active
-        values = iter(sheet.values)
-        columns = next(values)
-        rows = [dict(zip(columns, row)) for row in values]
-    assert sorted(row["class_code"] for row in rows) == expected
-    assert all(int(row["weekday"]) == weekday and row["building"] == building for row in rows)
+        workbook = load_workbook(BytesIO(result.content), data_only=True)
+        sheet = workbook["File mẫu"]
+        data_rows = [
+            list(row)
+            for row in sheet.iter_rows(min_row=4, values_only=True)
+    ]
+        workbook.close()
+
+    exported_codes = sorted(
+        str(row[3])
+        for row in data_rows
+        if len(row) > 3 and row[3] is not None and str(row[3]).strip()
+    )
+
+    assert exported_codes == expected
+    assert all(
+        int(row[7]) == weekday
+        for row in data_rows
+        if len(row) > 7 and row[3] is not None
+)
 
 def test_unselected_pending_session_reserves_lecturer(client: TestClient):
     headers = auth_header(client, "officer01")

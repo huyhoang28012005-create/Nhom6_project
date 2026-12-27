@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 from datetime import time
 from io import BytesIO, StringIO
@@ -41,6 +42,11 @@ from auth import (
 )
 from database import Base, SessionLocal, engine, get_db, lock_row_for_update
 from excel_service import read_timetable_excel
+from teacher_timetable_service import (
+    TEACHER_TEMPLATE_PATH,
+    read_teacher_timetable_excel,
+    render_teacher_timetable_export,
+)
 from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
 from ops_router import (
     WEEKDAY_LABELS,
@@ -63,6 +69,13 @@ from schemas import (
 def _ensure_sqlite_migrations() -> None:
     """Đảm bảo CSDL SQLite cũ tự bổ sung cột mới mà không làm mất dữ liệu."""
     Base.metadata.create_all(bind=engine)
+    # SQLite create_all không tự thêm cột vào bảng đã tồn tại; bổ sung metadata tương thích DB cũ.
+    for table_name in ("course_classes", "timetable_sessions"):
+        if table_name in inspect(engine).get_table_names():
+            column_names = {column["name"] for column in inspect(engine).get_columns(table_name)}
+            if "teacher_metadata" not in column_names:
+                with engine.begin() as connection:
+                    connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN teacher_metadata TEXT"))
     inspector = inspect(engine)
     if "course_classes" in inspector.get_table_names():
         cols = {c["name"] for c in inspector.get_columns("course_classes")}
@@ -791,58 +804,14 @@ def delete_timetable_session(
 # TẢI FILE MẪU & IMPORT EXCEL / CSV (OFF-01)
 # ==========================================
 
-@app.get("/api/timetable/template", response_class=StreamingResponse, summary="Tải file Excel mẫu TKB chuẩn")
+@app.get("/api/timetable/template", response_class=StreamingResponse, summary="Tải template thời khóa biểu của giảng viên")
 def download_timetable_template():
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "TimetableTemplate"
-    ws.append([
-        "class_code",
-        "course_name",
-        "lecturer",
-        "student_count",
-        "weekday",
-        "start_time",
-        "end_time",
-        "room_code",
-        "required_room_type",
-        "required_equipment",
-    ])
-    ws.append([
-        "INT3202-01",
-        "Hệ quản trị CSDL",
-        "TS. Nguyễn Văn An",
-        52,
-        2,
-        "07:00:00",
-        "09:30:00",
-        "",
-        "classroom",
-        "Máy chiếu, Điều hòa",
-    ])
-    ws.append([
-        "INT3202-LAB",
-        "Thực hành Hệ QTCSDL",
-        "ThS. Lê Hoàng Nam",
-        40,
-        5,
-        "13:00:00",
-        "15:30:00",
-        "",
-        "lab",
-        "Máy tính, Máy chiếu",
-    ])
-    ws.freeze_panes = "A2"
-    for col_letter, width in [("A", 16), ("B", 24), ("C", 22), ("D", 14), ("E", 10), ("F", 13), ("G", 13), ("H", 14), ("I", 18), ("J", 24)]:
-        ws.column_dimensions[col_letter].width = width
-
-    buf = BytesIO()
-    wb.save(buf)
-    buf.seek(0)
+    if not TEACHER_TEMPLATE_PATH.exists():
+        raise HTTPException(status_code=500, detail="Chưa cài đặt file template thời khóa biểu của giảng viên")
     return StreamingResponse(
-        buf,
+        BytesIO(TEACHER_TEMPLATE_PATH.read_bytes()),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="CAMS_timetable_template.xlsx"'},
+        headers={"Content-Disposition": 'attachment; filename="CAMS_teacher_timetable_template.xlsx"'},
     )
 
 
@@ -869,7 +838,10 @@ async def import_timetable_excel(
     if len(contents) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File vượt quá giới hạn 5 MB")
 
-    result = read_timetable_excel(contents, filename=file.filename)
+    result = read_teacher_timetable_excel(contents, filename=file.filename, db=db)
+    if result is None:
+        # Giữ tương thích với file Excel/CSV theo template CAMS cũ.
+        result = read_timetable_excel(contents, filename=file.filename)
 
     if result["errors"]:
         raise HTTPException(
@@ -890,6 +862,7 @@ async def import_timetable_excel(
 
 
     for row_number, row in enumerate(result["rows"], start=2):
+        row_number = row.get("_source_row", row_number)
         course_class: Optional[CourseClass] = None
         c_code = row.get("class_code")
         c_name = row.get("course_name")
@@ -907,6 +880,7 @@ async def import_timetable_excel(
                     student_count=row.get("student_count") or 40,
                     required_room_type=row.get("required_room_type") or "classroom",
                     required_equipment=row.get("required_equipment"),
+                    teacher_metadata=row.get("_teacher_class_metadata_json"),
                 )
                 db.add(course_class)
                 db.flush()
@@ -930,6 +904,13 @@ async def import_timetable_excel(
             course_class = matched_classes[0]
 
         assert course_class is not None
+        if row.get("_teacher_template"):
+            # Đồng bộ thông tin lớp học phần từ mẫu mới; metadata được lưu để Export không mất cột.
+            course_class.course_name = row["course_name"]
+            course_class.student_count = row["student_count"]
+            if row.get("lecturer"):
+                course_class.lecturer = row["lecturer"]
+            course_class.teacher_metadata = row.get("_teacher_class_metadata_json")
 
         start_time = time.fromisoformat(row["start_time"])
         end_time = time.fromisoformat(row["end_time"])
@@ -1011,6 +992,7 @@ async def import_timetable_excel(
             start_time=start_time,
             end_time=end_time,
             room_id=room.id if room is not None else None,
+            teacher_metadata=row.get("_teacher_session_metadata_json"),
         )
         sessions_to_create.append(
             pending_session
@@ -1085,84 +1067,24 @@ def export_timetable_excel(
     db: Session = Depends(get_db),
     _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    q = (
+    query = (
         db.query(TimetableSession, CourseClass, Room)
         .join(CourseClass, TimetableSession.class_id == CourseClass.id)
         .outerjoin(Room, TimetableSession.room_id == Room.id)
     )
     if building and building != "Tất cả":
-        q = q.filter(Room.building.ilike(f"%{building.strip()}%"))
-
+        query = query.filter(Room.building.ilike(f"%{building.strip()}%"))
     if weekday is not None:
-        q = q.filter(TimetableSession.weekday == weekday)
+        query = query.filter(TimetableSession.weekday == weekday)
 
-    sessions = q.order_by(TimetableSession.weekday, TimetableSession.start_time).all()
-
-    headers_row = [
-        "class_code",
-        "course_name",
-        "lecturer",
-        "student_count",
-        "weekday",
-        "start_time",
-        "end_time",
-        "room_code",
-        "building",
-    ]
-
-    if fmt == "csv":
-        sio = StringIO()
-        writer = csv.writer(sio)
-        writer.writerow(headers_row)
-        for s, c, r in sessions:
-            writer.writerow([
-                c.class_code,
-                c.course_name,
-                c.lecturer or "",
-                c.student_count,
-                s.weekday,
-                s.start_time.strftime("%H:%M:%S"),
-                s.end_time.strftime("%H:%M:%S"),
-                r.room_code if r else "",
-                r.building if r else "",
-            ])
-        csv_bytes = sio.getvalue().encode("utf-8-sig")
-        return StreamingResponse(
-            BytesIO(csv_bytes),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="CAMS_timetable_export.csv"'},
-        )
-
-    workbook = Workbook()
-    worksheet = workbook.active
-    worksheet.title = "Timetable"
-    worksheet.append(headers_row)
-
-    for s, c, r in sessions:
-        worksheet.append([
-            c.class_code,
-            c.course_name,
-            c.lecturer or "",
-            c.student_count,
-            s.weekday,
-            s.start_time.strftime("%H:%M:%S"),
-            s.end_time.strftime("%H:%M:%S"),
-            r.room_code if r else "",
-            r.building if r else "",
-        ])
-
-    worksheet.freeze_panes = "A2"
-    worksheet.auto_filter.ref = worksheet.dimensions
-
-    for col_letter, width in [("A", 16), ("B", 28), ("C", 22), ("D", 14), ("E", 10), ("F", 13), ("G", 13), ("H", 14), ("I", 16)]:
-        worksheet.column_dimensions[col_letter].width = width
-
-    output = BytesIO()
-    workbook.save(output)
-    output.seek(0)
+    sessions = query.order_by(TimetableSession.weekday, TimetableSession.start_time).all()
+    try:
+        payload, media_type, filename = render_teacher_timetable_export(sessions, db, fmt=fmt)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="CAMS_timetable_export.xlsx"'},
+        BytesIO(payload),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
