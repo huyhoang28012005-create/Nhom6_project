@@ -36,6 +36,7 @@ from auth import (
     User,
     ensure_demo_users,
     get_current_user,
+    get_optional_user,
     require_role,
 )
 from database import get_db, lock_row_for_update
@@ -130,6 +131,8 @@ def serialize_enriched_session(
         "room_equipment": r.equipment if r else None,
         "status": "OVERLOADED" if overloaded else ("ASSIGNED" if r else "UNASSIGNED"),
         "wasted_seats": wasted,
+        "is_published": bool(s.is_published),
+        "published_at": s.published_at.strftime("%d/%m/%Y %H:%M") if s.published_at else None,
     }
 
 
@@ -301,7 +304,9 @@ def lookup_timetable(
     weekday: Optional[int] = Query(default=None, ge=1, le=7),
     building: Optional[str] = Query(default=None),
     q: Optional[str] = Query(default=None),
+    include_drafts: bool = Query(default=False),
     db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
     student_info: Optional[dict[str, Any]] = None
     enrolled_class_ids: Optional[set[int]] = None
@@ -330,6 +335,13 @@ def lookup_timetable(
         .join(CourseClass, CourseClass.id == TimetableSession.class_id)
         .outerjoin(Room, Room.id == TimetableSession.room_id)
     )
+    can_view_drafts = bool(
+        include_drafts
+        and current_user is not None
+        and current_user.role in (ROLE_ADMIN, ROLE_OFFICER)
+    )
+    if not can_view_drafts:
+        query = query.filter(TimetableSession.is_published.is_(True))
 
     if enrolled_class_ids is not None:
         if not enrolled_class_ids:
@@ -1223,22 +1235,22 @@ def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
 
     # Một phần buổi học đã có phòng, một phần để trống (room_id=None) để demo Auto Allocation Engine!
     demo_sessions = [
-        # Đã gán phòng sẵn
-        TimetableSession(class_id=cm["INT2211-02"].id, weekday=1, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["B1-204"].id),
-        TimetableSession(class_id=cm["MAT1101-05"].id, weekday=1, start_time=time(9, 45), end_time=time(12, 0), room_id=rm["B2-110"].id),
-        TimetableSession(class_id=cm["INT3304-01"].id, weekday=1, start_time=time(13, 0), end_time=time(15, 30), room_id=rm["C3-101"].id),
-        TimetableSession(class_id=cm["PHY1100-01"].id, weekday=2, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["A2-305"].id),
-        TimetableSession(class_id=cm["INT3110-02"].id, weekday=3, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["A1-201"].id),
-        TimetableSession(class_id=cm["ENG1001-03"].id, weekday=4, start_time=time(9, 45), end_time=time(12, 0), room_id=rm["A1-202"].id),
+        # Đã gán phòng sẵn (dữ liệu mẫu được công bố để SV/GV tra cứu ngay)
+        TimetableSession(class_id=cm["INT2211-02"].id, weekday=1, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["B1-204"].id, is_published=True),
+        TimetableSession(class_id=cm["MAT1101-05"].id, weekday=1, start_time=time(9, 45), end_time=time(12, 0), room_id=rm["B2-110"].id, is_published=True),
+        TimetableSession(class_id=cm["INT3304-01"].id, weekday=1, start_time=time(13, 0), end_time=time(15, 30), room_id=rm["C3-101"].id, is_published=True),
+        TimetableSession(class_id=cm["PHY1100-01"].id, weekday=2, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["A2-305"].id, is_published=True),
+        TimetableSession(class_id=cm["INT3110-02"].id, weekday=3, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["A1-201"].id, is_published=True),
+        TimetableSession(class_id=cm["ENG1001-03"].id, weekday=4, start_time=time(9, 45), end_time=time(12, 0), room_id=rm["A1-202"].id, is_published=True),
         # Chờ tự động xếp phòng (room_id=None)
-        TimetableSession(class_id=cm["INT3401-01"].id, weekday=2, start_time=time(9, 45), end_time=time(12, 0), room_id=None),
-        TimetableSession(class_id=cm["INT2204-01"].id, weekday=2, start_time=time(13, 0), end_time=time(15, 30), room_id=None),
-        TimetableSession(class_id=cm["INT2204-LAB"].id, weekday=3, start_time=time(13, 0), end_time=time(15, 30), room_id=None),
-        TimetableSession(class_id=cm["INT3507-01"].id, weekday=4, start_time=time(7, 0), end_time=time(9, 30), room_id=None),
-        TimetableSession(class_id=cm["STA2001-01"].id, weekday=5, start_time=time(7, 0), end_time=time(9, 30), room_id=None),
-        TimetableSession(class_id=cm["POL1001-04"].id, weekday=5, start_time=time(9, 45), end_time=time(12, 0), room_id=None),
-        TimetableSession(class_id=cm["INT3110-02"].id, weekday=6, start_time=time(7, 0), end_time=time(9, 30), room_id=None),
-        TimetableSession(class_id=cm["INT2211-02"].id, weekday=4, start_time=time(13, 0), end_time=time(15, 30), room_id=None),
+        TimetableSession(class_id=cm["INT3401-01"].id, weekday=2, start_time=time(9, 45), end_time=time(12, 0), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["INT2204-01"].id, weekday=2, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["INT2204-LAB"].id, weekday=3, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["INT3507-01"].id, weekday=4, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["STA2001-01"].id, weekday=5, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["POL1001-04"].id, weekday=5, start_time=time(9, 45), end_time=time(12, 0), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["INT3110-02"].id, weekday=6, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=True),
+        TimetableSession(class_id=cm["INT2211-02"].id, weekday=4, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=True),
     ]
     db.add_all(demo_sessions)
     db.flush()

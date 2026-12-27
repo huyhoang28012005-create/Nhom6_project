@@ -33,7 +33,7 @@ from auth import (
 )
 from database import get_db, lock_rows_for_update
 from excel_service import parse_shift
-from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
+from models import CourseClass, Room, RoomBooking, TimetableSession
 
 allocation_router = APIRouter(prefix="/api/allocation", tags=["Allocation"])
 
@@ -196,17 +196,6 @@ def run_allocation(
             else:
                 by_id[p.session_id].room_id = p.room_id
 
-        db.add(
-            Notification(
-                target_role=None,
-                category="Xếp phòng tự động",
-                tone="g",
-                message=(
-                    f"Phòng Đào tạo vừa hoàn tất xếp phòng tự động cho "
-                    f"{len(result.assigned)}/{result.summary['total']} buổi học."
-                ),
-            )
-        )
         try:
             db.commit()
             applied = True

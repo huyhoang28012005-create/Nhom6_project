@@ -424,6 +424,7 @@ function AssignTab({
 }) {
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [allocating, setAllocating] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [allocReport, setAllocReport] = useState<(AllocationRunResponse & { preview: boolean }) | null>(null);
   const [editing, setEditing] = useState<EnrichedSession | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
@@ -434,8 +435,38 @@ function AssignTab({
   const [selection, setSelection] = useState<number[] | null>(null);
   const pending = sessions.filter((s) => !s.room_id);
   const unassignedCount = pending.length;
+  const draftSessions = sessions.filter((s) => s.is_published === false);
+  const readyToPublish = draftSessions.filter((s) => Boolean(s.room_id));
+  const publishedCount = sessions.length - draftSessions.length;
   const targetIds = selection === null ? null : pending.filter((s) => selection.includes(s.id)).map((s) => s.id);
   const targetCount = targetIds?.length ?? unassignedCount;
+
+  const publishTimetable = async () => {
+    if (!online) {
+      flash("g", `Đã mô phỏng công bố ${readyToPublish.length} buổi học`);
+      return;
+    }
+    const stillUnassigned = draftSessions.length - readyToPublish.length;
+    const msg =
+      `Lưu & công bố ${readyToPublish.length} buổi học nháp đã xếp phòng?\n\n` +
+      `Sau khi công bố, Giảng viên và Sinh viên sẽ thấy ngay các buổi học này và nhận thông báo chính thức.` +
+      (stillUnassigned > 0 ? `\n(${stillUnassigned} buổi chưa có phòng sẽ tiếp tục giữ ở Bản nháp.)` : "");
+    if (!window.confirm(msg)) return;
+    setPublishing(true);
+    try {
+      const res = await apiFetch<{
+        published_count: number;
+        draft_unassigned_count: number;
+        message: string;
+      }>("/api/timetable/publish", { method: "POST" });
+      await onReload();
+      flash(res.published_count > 0 ? "g" : "a", res.message);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể công bố thời khóa biểu");
+    } finally {
+      setPublishing(false);
+    }
+  };
 
   const runEngine = async (applyToDb: boolean) => {
     if (!online) {
@@ -548,8 +579,35 @@ function AssignTab({
             <I n="bolt" s={18} />
             Tự động xếp phòng ({targetCount} buổi)
           </Btn>
+          <Btn
+            disabled={publishing || readyToPublish.length === 0}
+            loading={publishing}
+            onClick={publishTimetable}
+          >
+            <I n="check" s={18} />
+            Lưu & công bố ({readyToPublish.length})
+          </Btn>
         </div>
       </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Chip t="g">Đã công bố: {publishedCount} buổi</Chip>
+        <Chip t={draftSessions.length > 0 ? "y" : "x"}>Bản nháp: {draftSessions.length} buổi</Chip>
+        {readyToPublish.length > 0 && (
+          <Chip t="b">Sẵn sàng công bố: {readyToPublish.length} buổi</Chip>
+        )}
+      </div>
+
+      {draftSessions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>
+            Đang có <b>{draftSessions.length}</b> buổi học ở trạng thái <b>Bản nháp</b> (Giảng viên & Sinh viên chưa nhìn thấy).{" "}
+            {readyToPublish.length > 0
+              ? `Nhấn “Lưu & công bố” để phát hành ${readyToPublish.length} buổi đã xếp phòng.`
+              : "Hãy xếp phòng cho các buổi nháp trước khi công bố."}
+          </span>
+        </div>
+      )}
 
       <fieldset disabled={allocating} className="space-y-2 text-sm">
         <label className="flex items-center gap-2">
@@ -696,8 +754,15 @@ function AssignTab({
                                   </span>
                                 </div>
                                 <p className="mt-0.5 truncate font-medium">{cs.course_name}</p>
-                                <p className="mt-0.5 text-[11px] opacity-80">
-                                  {cs.student_count} SV{cs.room_capacity ? `/${cs.room_capacity}` : ""} · {cs.lecturer}
+                                <p className="mt-0.5 flex items-center justify-between gap-1 text-[11px] opacity-80">
+                                  <span className="truncate">
+                                    {cs.student_count} SV{cs.room_capacity ? `/${cs.room_capacity}` : ""} · {cs.lecturer}
+                                  </span>
+                                  {cs.is_published === false && (
+                                    <span className="shrink-0 rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-950">
+                                      Nháp
+                                    </span>
+                                  )}
                                 </p>
                               </button>
                             );
@@ -740,13 +805,20 @@ function AssignTab({
                     <span className="block text-xs text-mute">{s.time_range}</span>
                   </td>
                   <td className="px-4 py-3">
-                    {s.room_code ? (
-                      <Chip t={s.status === "OVERLOADED" ? "y" : "g"}>
-                        {s.room_code} ({s.room_capacity} chỗ)
-                      </Chip>
-                    ) : (
-                      <Chip t="x">Chờ xếp phòng</Chip>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {s.room_code ? (
+                        <Chip t={s.status === "OVERLOADED" ? "y" : "g"}>
+                          {s.room_code} ({s.room_capacity} chỗ)
+                        </Chip>
+                      ) : (
+                        <Chip t="x">Chờ xếp phòng</Chip>
+                      )}
+                      {s.is_published === false ? (
+                        <Chip t="y">Nháp</Chip>
+                      ) : (
+                        <Chip t="b">Chính thức</Chip>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <Btn v="s" className="!h-9 !px-3 !text-xs" onClick={() => openManualModal(s)}>
@@ -1879,7 +1951,7 @@ export function StaffWorkspace({
     try {
       const [rm, tt] = await Promise.all([
         apiFetch<RoomItem[]>("/api/rooms"),
-        apiFetch<{ sessions: EnrichedSession[] }>("/api/lookup/timetable"),
+        apiFetch<{ sessions: EnrichedSession[] }>("/api/lookup/timetable?include_drafts=true"),
       ]);
       if (id !== requestId.current) return;
       setRooms(rm);

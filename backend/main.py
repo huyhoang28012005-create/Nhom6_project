@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import time
+from datetime import datetime, time, timezone
 from io import BytesIO
 from typing import Optional
 
@@ -71,6 +71,14 @@ def _ensure_sqlite_migrations() -> None:
             if "teacher_metadata" not in column_names:
                 with engine.begin() as connection:
                     connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN teacher_metadata TEXT"))
+    if "timetable_sessions" in inspect(engine).get_table_names():
+        ts_cols = {column["name"] for column in inspect(engine).get_columns("timetable_sessions")}
+        with engine.begin() as connection:
+            if "is_published" not in ts_cols:
+                # Giữ các lịch đã tồn tại trên DB cũ ở trạng thái Chính thức khi nâng cấp.
+                connection.execute(text("ALTER TABLE timetable_sessions ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT 1"))
+            if "published_at" not in ts_cols:
+                connection.execute(text("ALTER TABLE timetable_sessions ADD COLUMN published_at DATETIME"))
     inspector = inspect(engine)
     if "course_classes" in inspector.get_table_names():
         cols = {c["name"] for c in inspector.get_columns("course_classes")}
@@ -704,7 +712,7 @@ def create_timetable_session(
         room_id=session_data.room_id,
     )
 
-    session = TimetableSession(**session_data.model_dump())
+    session = TimetableSession(**session_data.model_dump(), is_published=False)
     db.add(session)
 
     try:
@@ -754,7 +762,7 @@ def update_timetable_session(
         setattr(session, field, value)
 
     try:
-        if old_code != new_code and new_room:
+        if old_code != new_code and new_room and session.is_published:
             db.add(
                 Notification(
                     target_role=None,
@@ -981,6 +989,7 @@ async def import_timetable_excel(
             end_time=end_time,
             room_id=room.id if room is not None else None,
             teacher_metadata=row.get("_teacher_session_metadata_json"),
+            is_published=False,
         )
         sessions_to_create.append(
             pending_session
@@ -1037,6 +1046,61 @@ async def import_timetable_excel(
 # ==========================================
 # EXPORT THỜI KHÓA BIỂU RA EXCEL / CSV (OFF-08)
 # ==========================================
+
+@app.post("/api/timetable/publish", summary="Lưu & công bố các buổi học nháp đã xếp phòng")
+def publish_timetable(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    draft_assigned = (
+        db.query(TimetableSession)
+        .filter(
+            TimetableSession.is_published.is_(False),
+            TimetableSession.room_id.is_not(None),
+        )
+        .all()
+    )
+    draft_unassigned_count = (
+        db.query(TimetableSession)
+        .filter(
+            TimetableSession.is_published.is_(False),
+            TimetableSession.room_id.is_(None),
+        )
+        .count()
+    )
+
+    if not draft_assigned:
+        return {
+            "published_count": 0,
+            "draft_unassigned_count": draft_unassigned_count,
+            "message": "Không có buổi học nháp nào đã xếp phòng để công bố",
+        }
+
+    now = datetime.now(timezone.utc)
+    for session in draft_assigned:
+        session.is_published = True
+        session.published_at = now
+
+    db.add(
+        Notification(
+            target_role=None,
+            category="Công bố TKB",
+            tone="g",
+            message=(
+                f"Phòng Đào tạo vừa công bố thời khóa biểu chính thức "
+                f"({len(draft_assigned)} buổi học đã xếp phòng)."
+            ),
+        )
+    )
+    db.commit()
+
+    return {
+        "published_count": len(draft_assigned),
+        "draft_unassigned_count": draft_unassigned_count,
+        "published_at": now.strftime("%d/%m/%Y %H:%M"),
+        "message": f"Đã công bố chính thức {len(draft_assigned)} buổi học",
+    }
+
 
 @app.get(
     "/api/timetable/export",

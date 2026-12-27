@@ -1500,3 +1500,50 @@ def test_timetable_export_records_history(client: TestClient):
     assert items[0]["fmt"] == "csv"
     assert items[0]["exported_role"] == "OFFICER"
     assert items[0]["row_count"] > 0
+
+
+def test_draft_and_publish_timetable_workflow(client: TestClient):
+    off_h = auth_header(client, "officer01")
+    sv_h = auth_header(client, "sv_minhanh")
+    rooms = client.get("/api/rooms").json()
+    classes = client.get("/api/classes").json()
+    target_class = next(c for c in classes if c["class_code"] == "INT2211-02")
+    target_room = next(r for r in rooms if r["room_code"] == "B1-204")
+
+    # Tạo buổi học mới ở Chủ nhật (mặc định là Bản nháp)
+    created = client.post(
+        "/api/timetable/sessions",
+        headers=off_h,
+        json={
+            "class_id": target_class["id"],
+            "weekday": 7,
+            "start_time": "07:00:00",
+            "end_time": "09:30:00",
+            "room_id": target_room["id"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    sid = created.json()["id"]
+
+    # Công khai & Sinh viên (kể cả truyền include_drafts=true) KHÔNG thấy buổi nháp
+    public_ids = {s["id"] for s in client.get("/api/lookup/timetable?include_drafts=true").json()["sessions"]}
+    student_ids = {s["id"] for s in client.get("/api/lookup/timetable?include_drafts=true", headers=sv_h).json()["sessions"]}
+    assert sid not in public_ids
+    assert sid not in student_ids
+
+    # Officer/Admin truyền include_drafts=true THẤY buổi nháp
+    staff_rows = client.get("/api/lookup/timetable?include_drafts=true", headers=off_h).json()["sessions"]
+    draft_row = next(s for s in staff_rows if s["id"] == sid)
+    assert draft_row["is_published"] is False
+
+    # Sinh viên không được gọi publish (403)
+    assert client.post("/api/timetable/publish", headers=sv_h).status_code == 403
+
+    # Officer công bố -> SV & công khai nhìn thấy ngay và có thông báo Công bố TKB
+    pub = client.post("/api/timetable/publish", headers=off_h)
+    assert pub.status_code == 200, pub.text
+    assert pub.json()["published_count"] >= 1
+    after_ids = {s["id"] for s in client.get("/api/lookup/timetable").json()["sessions"]}
+    assert sid in after_ids
+    notifs = client.get("/api/notifications", headers=sv_h).json()
+    assert any(n["category"] == "Công bố TKB" for n in notifs)

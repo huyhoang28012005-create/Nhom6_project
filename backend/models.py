@@ -111,6 +111,10 @@ class TimetableSession(Base):
     # JSON metadata theo từng dòng lịch: tiết, địa điểm, hình thức, ngôn ngữ, ghi chú.
     teacher_metadata = Column(Text, nullable=True)
 
+    # Tách trạng thái Bản nháp (Admin/Officer thấy) vs Chính thức (SV/GV thấy).
+    is_published = Column(Boolean, nullable=False, default=False, server_default="0")
+    published_at = Column(DateTime, nullable=True)
+
 
 class StudentEnrollment(Base):
     """Bảng đăng ký lớp học phần của sinh viên phục vụ tra cứu nhanh theo MSSV (STU-01)."""

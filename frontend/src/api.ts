@@ -64,6 +64,8 @@ export interface EnrichedSession {
   room_equipment: string | null;
   status: "ASSIGNED" | "UNASSIGNED" | "OVERLOADED";
   wasted_seats: number;
+  is_published?: boolean;
+  published_at?: string | null;
 }
 
 export interface AllocationRunResponse {
