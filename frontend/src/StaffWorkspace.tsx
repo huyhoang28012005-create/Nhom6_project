@@ -2101,9 +2101,11 @@ function ExportTab({
 /* ==================== 7. QUẢN TRỊ USER RBAC (ADM-01) ==================== */
 function UsersAdminTab({
   online,
+  currentUserId,
   flash,
 }: {
   online: boolean;
+  currentUserId: number;
   flash: (t: "r" | "a" | "g", m: string) => void;
 }) {
   type UserEditForm = {
@@ -2171,6 +2173,31 @@ function UsersAdminTab({
       flash("g", `Đã ${u.is_active ? "khóa" : "mở khóa"} tài khoản @${u.username}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Thao tác thất bại");
+    }
+  };
+
+  const deleteUser = async (u: AuthUser) => {
+    if (u.role === "ADMIN") {
+      flash("r", "Không được phép xóa tài khoản ADMIN");
+      return;
+    }
+    if (u.id === currentUserId) {
+      flash("a", "Không thể tự xóa tài khoản đang đăng nhập");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng này cần kết nối Backend");
+      return;
+    }
+    if (!window.confirm(`Xóa vĩnh viễn tài khoản @${u.username} (${u.full_name})?\n\nThao tác này không thể hoàn tác.`)) {
+      return;
+    }
+    try {
+      await apiFetch(`/api/auth/users/${u.id}`, { method: "DELETE" });
+      await load();
+      flash("g", `Đã xóa tài khoản @${u.username}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể xóa tài khoản");
     }
   };
 
@@ -2297,6 +2324,17 @@ function UsersAdminTab({
                     <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => toggleActive(u)}>
                       {u.is_active ? "Khóa" : "Mở khóa"}
                     </Btn>
+                    {u.role !== "ADMIN" && u.id !== currentUserId && (
+                      <button
+                        type="button"
+                        onClick={() => deleteUser(u)}
+                        className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
+                        title={`Xóa tài khoản @${u.username}`}
+                        aria-label={`Xóa tài khoản @${u.username}`}
+                      >
+                        <I n="trash" s={16} />
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -2502,7 +2540,9 @@ export function StaffWorkspace({
         {tab === "approve" && <ApproveTab online={online} onReload={reloadAll} flash={flash} />}
         {tab === "catalog" && <CatalogTab online={online} rooms={rooms} onReload={reloadAll} flash={flash} />}
         {tab === "export" && <ExportTab online={online} rooms={rooms} flash={flash} />}
-        {tab === "users" && (user.role === "ADMIN" || user.role === "OFFICER") && <UsersAdminTab online={online} flash={flash} />}
+        {tab === "users" && (user.role === "ADMIN" || user.role === "OFFICER") && (
+          <UsersAdminTab online={online} currentUserId={user.id} flash={flash} />
+        )}
         </>}
       </main>
 

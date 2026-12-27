@@ -1573,3 +1573,32 @@ def test_catalog_history_tracks_room_and_class_crud(client: TestClient):
     hist = client.get("/api/catalog/history?entity_type=ROOM", headers=off_h).json()
     actions = [h["action"] for h in hist if h["target_code"] == "HIST-101"]
     assert "CREATE" in actions and "UPDATE" in actions and "DELETE" in actions
+
+
+def test_delete_user_protects_admin_and_self(client: TestClient):
+    adm_h = auth_header(client, "admin")
+    off_h = auth_header(client, "officer01")
+    sv_h = auth_header(client, "sv_minhanh")
+
+    users = client.get("/api/auth/users", headers=adm_h).json()
+    admin_u = next(u for u in users if u["username"] == "admin")
+    officer_u = next(u for u in users if u["username"] == "officer01")
+    lecturer_u = next(u for u in users if u["username"] == "gv_an")
+    student_u = next(u for u in users if u["username"] == "sv_minhanh")
+
+    # Sinh viên bị chặn 403
+    assert client.delete(f"/api/auth/users/{lecturer_u['id']}", headers=sv_h).status_code == 403
+    # Không được xóa ADMIN (403)
+    assert client.delete(f"/api/auth/users/{admin_u['id']}", headers=off_h).status_code == 403
+    assert client.delete(f"/api/auth/users/{admin_u['id']}", headers=adm_h).status_code == 403
+    # Không được tự xóa chính mình (409)
+    assert client.delete(f"/api/auth/users/{officer_u['id']}", headers=off_h).status_code == 409
+
+    # Xóa được OFFICER (khác mình), LECTURER và STUDENT
+    assert client.delete(f"/api/auth/users/{officer_u['id']}", headers=adm_h).status_code == 200
+    assert client.delete(f"/api/auth/users/{lecturer_u['id']}", headers=adm_h).status_code == 200
+    assert client.delete(f"/api/auth/users/{student_u['id']}", headers=adm_h).status_code == 200
+
+    remaining = {u["username"] for u in client.get("/api/auth/users", headers=adm_h).json()}
+    assert "admin" in remaining
+    assert not ({"officer01", "gv_an", "sv_minhanh"} & remaining)

@@ -677,6 +677,32 @@ def toggle_user_active(
     return user
 
 
+@auth_router.delete(
+    "/users/{user_id}",
+    summary="Xóa tài khoản OFFICER, LECTURER hoặc STUDENT (không xóa ADMIN)",
+)
+def delete_user_account(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    from models import NotificationRead
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+    if user.role == ROLE_ADMIN:
+        raise HTTPException(status_code=403, detail="Không được phép xóa tài khoản ADMIN")
+    if user.id == admin_user.id:
+        raise HTTPException(status_code=409, detail="Không thể tự xóa tài khoản đang đăng nhập")
+
+    username = user.username
+    db.query(NotificationRead).filter(NotificationRead.user_id == user.id).delete(synchronize_session=False)
+    db.delete(user)
+    db.commit()
+    return {"message": f"Đã xóa tài khoản @{username}"}
+
+
 @auth_router.post("/seed", summary="Khởi tạo 04 tài khoản mẫu để nghiệm thu Sprint")
 def seed_demo_users_endpoint(db: Session = Depends(get_db)):
     environment = os.getenv("ENVIRONMENT", "production").strip().lower()
