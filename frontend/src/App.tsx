@@ -201,7 +201,7 @@ function LoginScreen({
 
           {/* Ô Tra cứu công khai theo MSSV (STU-01) */}
           <div className="mt-5 border-t border-slate-200 pt-4">
-            <p className="text-xs font-semibold text-navy">🔍 Tra cứu nhanh Thời khóa biểu theo MSSV (STU-01):</p>
+            <p className="text-xs font-semibold text-navy">🔍 Tra cứu nhanh Thời khóa biểu theo MSSV:</p>
             <form onSubmit={runPublicMssvLookup} className="mt-1.5 flex gap-2">
               <input
                 className={`${inpL} !h-10 flex-1`}
@@ -319,7 +319,7 @@ function HomeView({
               <I n="bell" s={16} />
             </span>
             <div>
-              <b className="block text-xs uppercase tracking-wide text-amber-800">Thông báo biến động phòng học (STU-03)</b>
+              <b className="block text-xs uppercase tracking-wide text-amber-800">Thông báo biến động phòng học</b>
               <span>{roomChangeAlerts[0].message}</span>
             </div>
           </div>
@@ -400,7 +400,7 @@ function HomeView({
         <Card className="lg:col-span-2">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-xl font-semibold">
-              {user.role === "LECTURER" ? "Lịch giảng dạy cá nhân (LEC-01)" : "Lịch học cá nhân của bạn (STU-01)"}
+              {user.role === "LECTURER" ? "Lịch giảng dạy cá nhân" : "Lịch học cá nhân của bạn"}
             </h2>
             <Btn v="g" className="!h-8 !text-xs" onClick={() => go("schedule")}>
               Xem cả tuần
@@ -765,8 +765,8 @@ function SearchRoomsView({
         <h1 className="text-2xl font-bold sm:text-[28px]">Tra cứu phòng học còn trống</h1>
         <p className="text-xs text-mute">
           {userRole === "STUDENT"
-            ? "Tra cứu phòng không có lớp hoặc đơn đặt trong ngày cần sử dụng (STU-02)"
-            : "Tra cứu phòng trống theo Thứ & Ca để dạy bù hoặc gửi đơn xin đổi phòng (LEC-02)"}
+            ? "Tra cứu phòng không có lớp hoặc đơn đặt trong ngày cần sử dụng"
+            : "Tra cứu phòng trống theo Thứ & Ca để dạy bù hoặc gửi đơn xin đổi phòng"}
         </p>
       </div>
 
@@ -1114,7 +1114,7 @@ function ActionFormView({
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold sm:text-[28px]">Gửi đơn xin đổi phòng dạy trực tuyến (LEC-03)</h1>
+            <h1 className="text-2xl font-bold sm:text-[28px]">Gửi đơn xin đổi phòng dạy trực tuyến</h1>
             <p className="text-xs text-mute">Hệ thống tự động gợi ý các phòng đủ sức chứa cho lớp học phần của bạn</p>
           </div>
           {modeTabs}
@@ -1430,7 +1430,7 @@ function HistoryView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold sm:text-[28px]">Theo dõi tiến độ đơn yêu cầu (LEC-04)</h1>
+          <h1 className="text-2xl font-bold sm:text-[28px]">Theo dõi tiến độ đơn yêu cầu</h1>
           <p className="text-xs text-mute">Xem trạng thái xử lý đơn đổi phòng và yêu cầu đặt phòng của bạn</p>
         </div>
         <Btn onClick={onCreateNew}>
@@ -2338,7 +2338,7 @@ export default function App() {
         <Chip t={user.role === "LECTURER" ? "b" : "g"}>
           {user.role === "LECTURER" ? "Giảng viên" : `SV · ${user.student_code || "Chưa cập nhật"}`}
         </Chip>
-        <Chip t={online ? "g" : "y"}>{online ? "Live API" : "Figma Preview"}</Chip>
+        <Chip t={online ? "g" : "y"}>{online ? "Trực tuyến" : "Chế độ xem trước"}</Chip>
         <button
           aria-label="Thông báo"
           onClick={() => setPage("notif")}

@@ -83,7 +83,7 @@ function DashboardTab({
 
   const resetDemo = async () => {
     if (!online) {
-      flash("a", "Đang ở chế độ Preview Offline trên Figma");
+      flash("a", "Đang ở chế độ ngoại tuyến");
       return;
     }
     if (!window.confirm("Thay thế dữ liệu hiện tại bằng dữ liệu mẫu? Thao tác này không thể hoàn tác.")) return;
@@ -281,7 +281,7 @@ function ImportTKBTab({
       return;
     }
     if (!online) {
-      flash("g", `[Preview Figma] Đã mô phỏng đọc file ${file.name}`);
+      flash("g", `Đã mô phỏng đọc file ${file.name}`);
       return;
     }
     setBusy(true);
@@ -320,7 +320,7 @@ function ImportTKBTab({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[28px] font-bold">Import thời khóa biểu thô (OFF-01)</h1>
+          <h1 className="text-[28px] font-bold">Import thời khóa biểu thô</h1>
           <p className="text-sm text-mute">Hỗ trợ template 22 cột “File mẫu”, template ECE 27 cột “Giảng dạy HK2” và file CAMS cũ</p>
         </div>
       </div>
@@ -438,7 +438,7 @@ function AssignTab({
 
   const runEngine = async (applyToDb: boolean) => {
     if (!online) {
-      flash("g", `[Preview Figma] Thuật toán Best-fit đã xếp thử ${targetCount} buổi học`);
+      flash("g", `Thuật toán Best-fit đã xếp thử ${targetCount} buổi học`);
       return;
     }
     setAllocating(true);
@@ -482,7 +482,7 @@ function AssignTab({
     }
 
     if (!online) {
-      flash("g", "[Preview Figma] Đã mô phỏng cập nhật phòng học");
+      flash("g", "Đã mô phỏng cập nhật phòng học");
       setEditing(null);
       return;
     }
@@ -503,7 +503,7 @@ function AssignTab({
       setEditing(null);
       flash("g", `Đã cập nhật phòng ${targetRoom ? targetRoom.room_code : "Chờ xếp"} cho lớp ${editing.class_code}`);
     } catch (err) {
-      flash("r", err instanceof Error ? err.message : "Không thể đổi phòng (Xung đột BR-01)");
+      flash("r", err instanceof Error ? err.message : "Không thể đổi phòng do xung đột lịch học");
     } finally {
       setSavingManual(false);
     }
@@ -618,7 +618,7 @@ function AssignTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex rounded-xl bg-white p-1 shadow-sm">
           {[
-            ["grid", "Ma trận Thứ × Ca (OFF-03)"],
+            ["grid", "Ma trận Thứ × Ca"],
             ["table", "Danh sách & Điều chỉnh nhanh"],
           ].map(([k, label]) => (
             <button
@@ -637,7 +637,7 @@ function AssignTab({
           </span>
           <span className="flex items-center gap-1.5">
             <i className="inline-block size-3 rounded bg-amber-400" />
-            Cảnh báo quá tải (BR-02)
+            Cảnh báo quá tải
           </span>
           <span className="flex items-center gap-1.5">
             <i className="inline-block size-3 rounded bg-slate-400" />
@@ -783,7 +783,7 @@ function AssignTab({
                   onChange={(e) => setOnlyFreeFilter(e.target.checked)}
                   className="size-4 accent-navy"
                 />
-                Bộ lọc thông minh (OFF-04): Chỉ hiển thị phòng đang thực sự còn trống trong ca này (Bỏ chọn để test chặn xung đột BR-01)
+                Bộ lọc thông minh: Chỉ hiển thị phòng đang thực sự còn trống trong ca này
               </label>
 
               <Field label="Chọn phòng học phân bổ">
@@ -906,8 +906,8 @@ function ApproveTab({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[28px] font-bold">Xét duyệt Đơn xin đổi phòng (OFF-07)</h1>
-        <p className="text-sm text-mute">Khi bấm Duyệt, hệ thống tự động kiểm tra xung đột BR-01, đổi phòng TKB và gửi thông báo</p>
+        <h1 className="text-[28px] font-bold">Xét duyệt Đơn xin đổi phòng</h1>
+        <p className="text-sm text-mute">Khi bấm Duyệt, hệ thống tự động kiểm tra xung đột lịch, đổi phòng TKB và gửi thông báo</p>
       </div>
 
       <div className="flex flex-wrap gap-1 rounded-xl bg-white p-1 shadow-sm w-fit">
@@ -1027,7 +1027,7 @@ function ApproveTab({
         <div className="fixed inset-0 z-50 grid place-items-center bg-ink/50 p-4">
           <Card className="w-full max-w-md space-y-4">
             <h2 className="text-lg font-bold">Từ chối đơn đổi phòng ({rejectModal.class_code})</h2>
-            <Field label="Lý do từ chối (Bắt buộc nhập theo OFF-07)">
+            <Field label="Lý do từ chối (Bắt buộc)">
               <textarea
                 rows={3}
                 className={`${inp} h-auto py-2`}
@@ -1216,7 +1216,7 @@ function CatalogTab({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] font-bold">Danh mục Phòng học & Lớp học phần (ADM-02)</h1>
+        <h1 className="text-[28px] font-bold">Danh mục Phòng học & Lớp học phần</h1>
         <div className="flex rounded-xl bg-white p-1 shadow-sm">
           <button
             onClick={() => setSub("rooms")}
@@ -1453,7 +1453,7 @@ function ExportTab({
 
   return (
     <div className="space-y-5">
-      <h1 className="text-[28px] font-bold">Xuất Bảng Xếp phòng hoàn chỉnh (OFF-08)</h1>
+      <h1 className="text-[28px] font-bold">Xuất Bảng Xếp phòng hoàn chỉnh</h1>
       <Card className="grid gap-4 md:grid-cols-3">
         <Field label="Ngày học">
           <select className={inp} value={weekday} onChange={(e) => setWeekday(e.target.value)}>
@@ -1629,7 +1629,7 @@ function UsersAdminTab({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[28px] font-bold">Quản lý Tài khoản & Phân quyền RBAC (ADM-01)</h1>
+        <h1 className="text-[28px] font-bold">Quản lý Tài khoản & Phân quyền</h1>
         <p className="text-sm text-mute">Phân quyền nghiêm ngặt 4 vai trò, mật khẩu băm PBKDF2-HMAC-SHA256</p>
       </div>
 
@@ -1837,7 +1837,7 @@ export function StaffWorkspace({
           <img src="/logo-vju.webp" alt="Logo Trường Việt Nhật" className="size-10 shrink-0 object-contain" />
           <div>
             <b className="block text-navy leading-tight">CAMS · UniRoom</b>
-            <span className="text-[11px] text-mute">{online ? "🟢 Đã kết nối Backend" : "🟠 Figma Preview"}</span>
+            <span className="text-[11px] text-mute">{online ? "🟢 Đã kết nối Backend" : "🟠 Ngoại tuyến"}</span>
           </div>
         </div>
         <span className="mx-2 mb-4 w-fit rounded-full bg-amber/20 px-3 py-1 text-xs font-semibold text-amber-900">
@@ -1881,7 +1881,7 @@ export function StaffWorkspace({
           <span className="rounded-full bg-amber/20 px-3 py-1 text-xs font-semibold text-amber-900">
             {user.role === "ADMIN" ? "ADMIN" : "OFFICER"} · {user.full_name}
           </span>
-          <Chip t={online ? "g" : "y"}>{online ? "API Live" : "Figma Mock"}</Chip>
+          <Chip t={online ? "g" : "y"}>{online ? "Trực tuyến" : "Ngoại tuyến"}</Chip>
         </div>
         <button onClick={onLogout} className="text-sm font-semibold text-red-600 hover:underline">
           Đăng xuất
