@@ -1481,23 +1481,6 @@ function ExportTab({
         </p>
       </div>
 
-      {/* Vai trò & mục đích chức năng */}
-      <Card className="!p-5 border border-blue-100 bg-blue-50/50 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-navy font-semibold">
-            <I n="list" s={18} />
-            <span>Vai trò của chức năng Xuất Excel</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <Chip t="r">ADMIN</Chip>
-            <Chip t="y">OFFICER</Chip>
-          </div>
-        </div>
-        <p className="text-sm text-mute">
-          Dùng để kết xuất bảng xếp phòng và thời khóa biểu sau khi hoàn tất phân bổ thành tệp <b>.xlsx</b> (giữ mẫu chuẩn của giảng viên) hoặc <b>.csv</b> phục vụ gửi khoa/bộ môn, in ấn, công bố và lưu trữ học kỳ. Mọi lần xuất đều được hệ thống tự động ghi lại trong bảng lịch sử bên dưới.
-        </p>
-      </Card>
-
       <Card className="grid gap-4 md:grid-cols-3">
         <Field label="Ngày học">
           <select className={inp} value={weekday} onChange={(e) => setWeekday(e.target.value)}>
