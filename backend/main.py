@@ -44,7 +44,7 @@ from teacher_timetable_service import (
     read_teacher_timetable_excel,
     render_teacher_timetable_export,
 )
-from models import CourseClass, ExportHistory, Notification, Room, RoomBooking, TimetableSession
+from models import CatalogHistory, CourseClass, ExportHistory, Notification, Room, RoomBooking, TimetableSession
 from room_import_service import read_room_catalog_excel
 from ops_router import (
     WEEKDAY_LABELS,
@@ -400,6 +400,16 @@ async def import_room_catalog(
 
     try:
         db.add_all(new_rooms)
+        db.add(
+            CatalogHistory(
+                entity_type="ROOM",
+                action="IMPORT",
+                target_code=file.filename or "rooms.xlsx",
+                summary=f"Đã nhập {len(new_rooms)} phòng ({capacity} chỗ/phòng); bỏ qua {skipped_count} mã đã có",
+                actor_name=current_user.full_name,
+                actor_role=current_user.role,
+            )
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -433,6 +443,16 @@ def create_room(
 ):
     room = Room(**room_data.model_dump())
     db.add(room)
+    db.add(
+        CatalogHistory(
+            entity_type="ROOM",
+            action="CREATE",
+            target_code=room.room_code,
+            summary=f"{room.building} · {room.capacity} chỗ · {room.room_type}",
+            actor_name=current_user.full_name,
+            actor_role=current_user.role,
+        )
+    )
 
     try:
         db.commit()
@@ -503,8 +523,20 @@ def update_room(
             ),
         )
 
+    old_summary = f"{room.room_code} ({room.capacity} chỗ, {room.room_type})"
     for field, value in room_data.model_dump().items():
         setattr(room, field, value)
+
+    db.add(
+        CatalogHistory(
+            entity_type="ROOM",
+            action="UPDATE",
+            target_code=room.room_code,
+            summary=f"{old_summary} → {room.room_code} ({room.capacity} chỗ, {room.room_type})",
+            actor_name=current_user.full_name,
+            actor_role=current_user.role,
+        )
+    )
 
     try:
         db.commit()
@@ -540,7 +572,19 @@ def delete_room(
             detail="Không thể xóa phòng học đang có lịch trong thời khóa biểu",
         )
 
+    code = room.room_code
+    summary = f"{room.building} · {room.capacity} chỗ · {room.room_type}"
     db.delete(room)
+    db.add(
+        CatalogHistory(
+            entity_type="ROOM",
+            action="DELETE",
+            target_code=code,
+            summary=summary,
+            actor_name=current_user.full_name,
+            actor_role=current_user.role,
+        )
+    )
     db.commit()
 
     return {"message": "Đã xóa phòng học thành công"}
@@ -575,6 +619,16 @@ def create_class(
 ):
     course_class = CourseClass(**class_data.model_dump())
     db.add(course_class)
+    db.add(
+        CatalogHistory(
+            entity_type="CLASS",
+            action="CREATE",
+            target_code=course_class.class_code,
+            summary=f"{course_class.course_name} · {course_class.student_count} SV · {course_class.required_room_type}",
+            actor_name=current_user.full_name,
+            actor_role=current_user.role,
+        )
+    )
 
     try:
         db.commit()
@@ -600,6 +654,7 @@ def update_class(
     if course_class is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy lớp học phần")
 
+    old_summary = f"{course_class.course_name} ({course_class.student_count} SV, {course_class.required_room_type})"
     for field, value in class_data.model_dump().items():
         setattr(course_class, field, value)
 
@@ -621,6 +676,17 @@ def update_class(
                 status_code=409,
                 detail=f"Không thể cập nhật lớp vì lịch hiện tại không còn hợp lệ: {exc.detail}",
             )
+
+    db.add(
+        CatalogHistory(
+            entity_type="CLASS",
+            action="UPDATE",
+            target_code=course_class.class_code,
+            summary=f"{old_summary} → {course_class.course_name} ({course_class.student_count} SV, {course_class.required_room_type})",
+            actor_name=current_user.full_name,
+            actor_role=current_user.role,
+        )
+    )
 
     try:
         db.commit()
@@ -656,10 +722,48 @@ def delete_class(
             detail="Không thể xóa lớp học phần đang có thời khóa biểu",
         )
 
+    code = course_class.class_code
+    summary = f"{course_class.course_name} · {course_class.student_count} SV"
     db.delete(course_class)
+    db.add(
+        CatalogHistory(
+            entity_type="CLASS",
+            action="DELETE",
+            target_code=code,
+            summary=summary,
+            actor_name=current_user.full_name,
+            actor_role=current_user.role,
+        )
+    )
     db.commit()
 
     return {"message": "Đã xóa lớp học phần thành công"}
+
+
+@app.get("/api/catalog/history", summary="Lịch sử thêm, sửa, xóa Phòng học & Lớp học phần")
+def list_catalog_history(
+    entity_type: Optional[str] = Query(default=None, pattern="^(ROOM|CLASS)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    query = db.query(CatalogHistory)
+    if entity_type:
+        query = query.filter(CatalogHistory.entity_type == entity_type)
+    rows = query.order_by(CatalogHistory.created_at.desc(), CatalogHistory.id.desc()).limit(limit).all()
+    return [
+        {
+            "id": r.id,
+            "entity_type": r.entity_type,
+            "action": r.action,
+            "target_code": r.target_code,
+            "summary": r.summary or "",
+            "actor_name": r.actor_name,
+            "actor_role": r.actor_role,
+            "created_at": r.created_at.strftime("%d/%m/%Y %H:%M:%S") if r.created_at else "",
+        }
+        for r in rows
+    ]
 
 
 # ==========================================

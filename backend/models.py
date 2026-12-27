@@ -264,3 +264,18 @@ class ExportHistory(Base):
     exported_by = Column(String(100), nullable=False)
     exported_role = Column(String(30), nullable=False)
     created_at = Column(DateTime, default=utcnow, index=True)
+
+
+class CatalogHistory(Base):
+    """Lưu lịch sử thêm / sửa / xóa danh mục Phòng học & Lớp học phần."""
+
+    __tablename__ = "catalog_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    entity_type = Column(String(20), nullable=False, index=True)  # ROOM | CLASS
+    action = Column(String(20), nullable=False)  # CREATE | UPDATE | DELETE | IMPORT
+    target_code = Column(String(150), nullable=False)
+    summary = Column(Text, nullable=True)
+    actor_name = Column(String(100), nullable=False)
+    actor_role = Column(String(30), nullable=False)
+    created_at = Column(DateTime, default=utcnow, index=True)

@@ -1547,3 +1547,29 @@ def test_draft_and_publish_timetable_workflow(client: TestClient):
     assert sid in after_ids
     notifs = client.get("/api/notifications", headers=sv_h).json()
     assert any(n["category"] == "Công bố TKB" for n in notifs)
+
+
+def test_catalog_history_tracks_room_and_class_crud(client: TestClient):
+    sv_h = auth_header(client, "sv_minhanh")
+    assert client.get("/api/catalog/history", headers=sv_h).status_code == 403
+
+    off_h = auth_header(client, "officer01")
+    created_room = client.post(
+        "/api/rooms",
+        headers=off_h,
+        json={"room_code": "HIST-101", "building": "Tòa H", "capacity": 40, "room_type": "classroom"},
+    )
+    assert created_room.status_code == 201
+    rid = created_room.json()["id"]
+
+    updated_room = client.put(
+        f"/api/rooms/{rid}",
+        headers=off_h,
+        json={"room_code": "HIST-101", "building": "Tòa H", "capacity": 55, "room_type": "classroom"},
+    )
+    assert updated_room.status_code == 200
+    assert client.delete(f"/api/rooms/{rid}", headers=off_h).status_code == 200
+
+    hist = client.get("/api/catalog/history?entity_type=ROOM", headers=off_h).json()
+    actions = [h["action"] for h in hist if h["target_code"] == "HIST-101"]
+    assert "CREATE" in actions and "UPDATE" in actions and "DELETE" in actions

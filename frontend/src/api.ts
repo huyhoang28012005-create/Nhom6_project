@@ -163,6 +163,17 @@ export interface ExportHistoryItem {
   created_at: string;
 }
 
+export interface CatalogHistoryItem {
+  id: number;
+  entity_type: "ROOM" | "CLASS";
+  action: "CREATE" | "UPDATE" | "DELETE" | "IMPORT";
+  target_code: string;
+  summary: string;
+  actor_name: string;
+  actor_role: string;
+  created_at: string;
+}
+
 export interface StatsOverview {
   total_rooms: number;
   total_classes: number;

@@ -6,6 +6,7 @@ import {
   type AllocationRunResponse,
   type AuthUser,
   type BookingItem,
+  type CatalogHistoryItem,
   type ChangeRequestItem,
   type CourseClassItem,
   type EnrichedSession,
@@ -1184,6 +1185,28 @@ function CatalogTab({
   });
   const [savingClass, setSavingClass] = useState(false);
 
+  const [history, setHistory] = useState<CatalogHistoryItem[]>([]);
+  const [histFilter, setHistFilter] = useState<"ALL" | "ROOM" | "CLASS">("ALL");
+  const [loadingHist, setLoadingHist] = useState(false);
+
+  const loadHistory = async () => {
+    if (!online) return;
+    setLoadingHist(true);
+    try {
+      const qs = histFilter === "ALL" ? "?limit=50" : `?entity_type=${histFilter}&limit=50`;
+      const rows = await apiFetch<CatalogHistoryItem[]>(`/api/catalog/history${qs}`);
+      setHistory(rows);
+    } catch {
+      // Ignore transient error
+    } finally {
+      setLoadingHist(false);
+    }
+  };
+
+  useEffect(() => {
+    loadHistory();
+  }, [online, histFilter]);
+
   const loadClasses = async () => {
     if (!online) return;
     try {
@@ -1216,6 +1239,7 @@ function CatalogTab({
       });
       setRCode("");
       await onReload();
+      await loadHistory();
       flash("g", `Đã thêm phòng học ${rCode.trim()}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể tạo phòng");
@@ -1261,6 +1285,7 @@ function CatalogTab({
       });
       setEditingRoom(null);
       await onReload();
+      await loadHistory();
       flash("g", `Đã cập nhật phòng ${roomForm.room_code.trim()}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể cập nhật phòng");
@@ -1309,6 +1334,7 @@ function CatalogTab({
       setEditingClass(null);
       await loadClasses();
       await onReload();
+      await loadHistory();
       flash("g", `Đã cập nhật lớp ${classForm.class_code.trim()}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể cập nhật lớp học phần");
@@ -1322,6 +1348,7 @@ function CatalogTab({
       await apiFetch(`/api/classes/${id}`, { method: "DELETE" });
       await loadClasses();
       await onReload();
+      await loadHistory();
       flash("g", `Đã xóa lớp ${code}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể xóa lớp học phần");
@@ -1332,6 +1359,7 @@ function CatalogTab({
     try {
       await apiFetch(`/api/rooms/${id}`, { method: "DELETE" });
       await onReload();
+      await loadHistory();
       flash("g", `Đã xóa phòng ${code}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể xóa phòng");
@@ -1365,6 +1393,7 @@ function CatalogTab({
       }>("/api/rooms/import", { method: "POST", body: formData });
       setRoomFile(null);
       await onReload();
+      await loadHistory();
       flash(
         "g",
         `Đã nhập ${result.imported_count} phòng (${result.capacity} chỗ/phòng); bỏ qua ${result.skipped_count} mã đã có`,
@@ -1408,6 +1437,7 @@ function CatalogTab({
       setCName("");
       await loadClasses();
       await onReload();
+      await loadHistory();
       flash("g", `Đã tạo lớp ${created.class_code} và đưa vào danh sách Chờ xếp phòng!`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể tạo lớp học phần");
@@ -1632,6 +1662,86 @@ function CatalogTab({
           </Card>
         </>
       )}
+
+      <Card className="overflow-x-auto !p-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-6 pb-3">
+          <div>
+            <h2 className="text-lg font-semibold">Lịch sử thêm, sửa, xóa</h2>
+            <p className="text-xs text-mute">Theo dõi các thao tác cập nhật danh mục Phòng học & Lớp học phần</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-xl bg-soft p-1">
+              {([
+                ["ALL", "Tất cả"],
+                ["ROOM", "Phòng học"],
+                ["CLASS", "Lớp học phần"],
+              ] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setHistFilter(k)}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                    histFilter === k ? "bg-navy text-white" : "text-mute hover:text-navy"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <Chip t="b">{history.length} bản ghi</Chip>
+            <Btn v="s" className="!h-9 !px-3 !text-xs" loading={loadingHist} onClick={loadHistory}>
+              <I n="hist" s={14} />
+              Làm mới
+            </Btn>
+          </div>
+        </div>
+        {history.length === 0 ? (
+          <div className="px-6 pb-6">
+            <Empty t="Chưa có lịch sử thao tác" d="Mỗi khi thêm, sửa, xóa hoặc import phòng/lớp, bản ghi sẽ xuất hiện tại đây." />
+          </div>
+        ) : (
+          <table className="w-full min-w-[780px] text-left text-xs">
+            <thead className="bg-soft uppercase text-mute">
+              <tr>
+                <th className="px-4 py-2.5">Thời gian</th>
+                <th className="px-4 py-2.5">Danh mục</th>
+                <th className="px-4 py-2.5">Thao tác</th>
+                <th className="px-4 py-2.5">Mã đối tượng</th>
+                <th className="px-4 py-2.5">Chi tiết</th>
+                <th className="px-4 py-2.5">Người thực hiện</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((h) => {
+                const actionMeta: Record<string, [string, string]> = {
+                  CREATE: ["g", "Thêm"],
+                  UPDATE: ["y", "Sửa"],
+                  DELETE: ["r", "Xóa"],
+                  IMPORT: ["b", "Import"],
+                };
+                const [tone, label] = actionMeta[h.action] || ["x", h.action];
+                return (
+                  <tr key={h.id} className="border-t border-slate-100 hover:bg-soft/40">
+                    <td className="px-4 py-3 whitespace-nowrap text-mute">{h.created_at}</td>
+                    <td className="px-4 py-3 font-medium">
+                      {h.entity_type === "ROOM" ? "Phòng học" : "Lớp học phần"}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Chip t={tone}>{label}</Chip>
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-navy">{h.target_code}</td>
+                    <td className="px-4 py-3 text-mute">{h.summary || "—"}</td>
+                    <td className="px-4 py-3">
+                      <span className="font-medium text-ink">{h.actor_name}</span>{" "}
+                      <Chip t={h.actor_role === "ADMIN" ? "r" : "y"}>{h.actor_role}</Chip>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </Card>
 
       {editingRoom && (
         <div
