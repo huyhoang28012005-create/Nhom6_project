@@ -1378,36 +1378,16 @@ def trigger_demo_seed(
     return {"message": "Đã đồng bộ dữ liệu mẫu thành công", **info}
 
 
-@ops_router.post("/admin/reset-data", summary="Xóa dữ liệu nghiệp vụ, giữ nguyên tài khoản và cấu hình")
+@ops_router.post("/admin/reset-data", summary="Xóa toàn bộ lịch đã xếp, giữ nguyên phòng học và các tài nguyên khác")
 def reset_business_data(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_role([ROLE_ADMIN])),
 ):
     deleted = {
-        "notification_reads": db.query(NotificationRead).delete(synchronize_session=False),
-        "notifications": db.query(Notification).delete(synchronize_session=False),
-        "room_change_requests": db.query(RoomChangeRequest).delete(synchronize_session=False),
-        "room_bookings": db.query(RoomBooking).delete(synchronize_session=False),
-        "issue_reports": db.query(IssueReport).delete(synchronize_session=False),
-        "student_enrollments": db.query(StudentEnrollment).delete(synchronize_session=False),
-        "timetable_sessions": db.query(TimetableSession).delete(synchronize_session=False),
-        "course_classes": db.query(CourseClass).delete(synchronize_session=False),
-        "rooms": db.query(Room).delete(synchronize_session=False),
-    }
-    db.commit()
-    return {"message": "Đã xóa dữ liệu nghiệp vụ", "deleted": deleted}
-
-
-@ops_router.post("/admin/reset-schedules", summary="Xóa toàn bộ lớp học phần và lịch đã xếp, giữ nguyên phòng học và tài khoản")
-def reset_schedules_only(
-    db: Session = Depends(get_db),
-    admin_user: User = Depends(require_role([ROLE_ADMIN])),
-):
-    deleted = {
         "room_change_requests": db.query(RoomChangeRequest).delete(synchronize_session=False),
         "student_enrollments": db.query(StudentEnrollment).delete(synchronize_session=False),
         "timetable_sessions": db.query(TimetableSession).delete(synchronize_session=False),
         "course_classes": db.query(CourseClass).delete(synchronize_session=False),
     }
     db.commit()
-    return {"message": "Đã xóa toàn bộ lịch đã xếp và giữ nguyên phòng học", "deleted": deleted}
+    return {"message": "Đã xóa toàn bộ lịch đã xếp và giữ nguyên các tài nguyên khác", "deleted": deleted}

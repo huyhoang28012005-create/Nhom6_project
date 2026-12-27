@@ -56,7 +56,6 @@ function DashboardTab({
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [resettingSchedules, setResettingSchedules] = useState(false);
   const [statsError, setStatsError] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
@@ -100,35 +99,17 @@ function DashboardTab({
     }
   };
 
-  const resetSchedulesOnly = async () => {
-    if (!online) {
-      flash("a", "Chức năng xóa lịch cần kết nối Backend");
-      return;
-    }
-    if (!window.confirm("Xóa toàn bộ lịch đã xếp?\n\nThao tác này sẽ xóa các lớp học phần, buổi học, danh sách đăng ký lớp và đơn xin đổi phòng. Tài nguyên phòng học và tài khoản người dùng được giữ nguyên. Không thể hoàn tác.")) return;
-    setResettingSchedules(true);
-    try {
-      await apiFetch("/api/admin/reset-schedules", { method: "POST" });
-      await onRefreshAll();
-      flash("g", "Đã xóa toàn bộ lịch đã xếp và giữ nguyên tài nguyên phòng học");
-    } catch (err) {
-      flash("r", err instanceof Error ? err.message : "Không thể xóa lịch đã xếp");
-    } finally {
-      setResettingSchedules(false);
-    }
-  };
-
   const resetBusinessData = async () => {
     if (!online) {
       flash("a", "Chức năng reset dữ liệu cần kết nối Backend");
       return;
     }
-    if (!window.confirm("Reset dữ liệu về 0?\n\nThao tác này sẽ xóa toàn bộ phòng học, lớp, lịch học, đơn đặt/đổi phòng, báo cáo sự cố và thông báo. Chỉ giữ lại tài khoản người dùng. Không thể hoàn tác.")) return;
+    if (!window.confirm("Reset lịch đã xếp về 0?\n\nThao tác này chỉ xóa các lớp học phần, buổi học, danh sách đăng ký lớp và đơn xin đổi phòng. Tài nguyên phòng học, đơn mượn phòng, báo cáo sự cố, thông báo và tài khoản người dùng sẽ được giữ nguyên. Không thể hoàn tác.")) return;
     setResetting(true);
     try {
       await apiFetch("/api/admin/reset-data", { method: "POST" });
       await onRefreshAll();
-      flash("g", "Đã reset dữ liệu nghiệp vụ về 0");
+      flash("g", "Đã xóa toàn bộ lịch đã xếp về 0 (giữ nguyên phòng học và các tài nguyên khác)");
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể reset dữ liệu");
     } finally {
@@ -154,9 +135,6 @@ function DashboardTab({
           <p className="text-sm text-mute">Tổng hợp mức sử dụng phòng học, tỷ lệ phân bổ tự động và ghế trống lãng phí</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {isAdmin && <Btn v="s" loading={resettingSchedules} onClick={resetSchedulesOnly} className="!border-amber-300 !bg-amber-50 !text-amber-800 hover:!bg-amber-100">
-            Xóa lịch đã xếp (giữ phòng)
-          </Btn>}
           {isAdmin && <Btn v="s" loading={resetting} onClick={resetBusinessData} className="!border-red-300 !bg-red-50 !text-red-700 hover:!bg-red-100">
             Reset dữ liệu = 0
           </Btn>}
