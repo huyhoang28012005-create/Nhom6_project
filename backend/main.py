@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import csv
-import json
 import os
 from datetime import time
-from io import BytesIO, StringIO
+from io import BytesIO
 from typing import Optional
 
 from fastapi import (
     Depends,
     FastAPI,
     File,
+    Form,
     HTTPException,
     Query,
     UploadFile,
@@ -18,7 +17,6 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from openpyxl import Workbook
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -48,6 +46,7 @@ from teacher_timetable_service import (
     render_teacher_timetable_export,
 )
 from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
+from room_import_service import read_room_catalog_excel
 from ops_router import (
     WEEKDAY_LABELS,
     check_final_closure,
@@ -68,7 +67,6 @@ from schemas import (
 def _ensure_sqlite_migrations() -> None:
     """Đảm bảo CSDL SQLite cũ tự bổ sung cột mới mà không làm mất dữ liệu."""
     Base.metadata.create_all(bind=engine)
-    # SQLite create_all không tự thêm cột vào bảng đã tồn tại; bổ sung metadata tương thích DB cũ.
     for table_name in ("course_classes", "timetable_sessions"):
         if table_name in inspect(engine).get_table_names():
             column_names = {column["name"] for column in inspect(engine).get_columns(table_name)}
@@ -354,6 +352,67 @@ def _validate_session_placement(
 @app.get("/api/rooms", response_model=list[RoomResponse])
 def get_rooms(db: Session = Depends(get_db)):
     return db.query(Room).order_by(Room.room_code).all()
+
+
+@app.post("/api/rooms/import", status_code=status.HTTP_201_CREATED)
+async def import_room_catalog(
+    file: UploadFile = File(...),
+    capacity: int = Form(default=40, gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ danh sách phòng định dạng .xlsx")
+
+    contents = await file.read(5 * 1024 * 1024 + 1)
+    if not contents:
+        raise HTTPException(status_code=400, detail="File tải lên đang trống")
+    if len(contents) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File vượt quá giới hạn 5 MB")
+
+    result = read_room_catalog_excel(contents)
+    if result["errors"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Danh sách phòng có dữ liệu không hợp lệ",
+                "errors": result["errors"],
+            },
+        )
+
+    room_codes = [row["room_code"] for row in result["rows"]]
+    existing_codes = {
+        code.casefold()
+        for (code,) in db.query(Room.room_code).filter(Room.room_code.in_(room_codes)).all()
+    }
+    new_rooms = [
+        Room(**row, capacity=capacity, equipment=None)
+        for row in result["rows"]
+        if row["room_code"].casefold() not in existing_codes
+    ]
+    skipped_count = len(result["rows"]) - len(new_rooms)
+
+    try:
+        db.add_all(new_rooms)
+        write_audit_log(
+            db,
+            current_user,
+            action="IMPORT_ROOMS",
+            target=file.filename,
+            new_value=f"Đã thêm {len(new_rooms)} phòng; bỏ qua {skipped_count} mã đã tồn tại",
+            reason=f"Sức chứa mặc định: {capacity} chỗ",
+        )
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Mã phòng bị trùng hoặc dữ liệu vi phạm ràng buộc")
+
+    return {
+        "message": "Đã nhập danh sách phòng",
+        "imported_count": len(new_rooms),
+        "skipped_count": skipped_count,
+        "capacity": capacity,
+    }
 
 
 @app.get("/api/rooms/{room_id}", response_model=RoomResponse)
@@ -1035,6 +1094,7 @@ async def import_timetable_excel(
     return {
         "message": "Nhập thời khóa biểu thành công",
         "imported_count": len(sessions_to_create),
+        "warnings": result.get("warnings", []),
         "sessions": [
             {
                 "id": s.id,
@@ -1071,6 +1131,7 @@ def export_timetable_excel(
     )
     if building and building != "Tất cả":
         query = query.filter(Room.building.ilike(f"%{building.strip()}%"))
+
     if weekday is not None:
         query = query.filter(TimetableSession.weekday == weekday)
 
@@ -1079,7 +1140,6 @@ def export_timetable_excel(
         payload, media_type, filename = render_teacher_timetable_export(sessions, db, fmt=fmt)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-
     return StreamingResponse(
         BytesIO(payload),
         media_type=media_type,

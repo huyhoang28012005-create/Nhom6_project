@@ -9,7 +9,7 @@ import csv
 import io
 import json
 import re
-from datetime import time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -21,6 +21,7 @@ from models import ShiftConfig
 
 TEACHER_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "teacher_timetable_template.xlsx"
 TEACHER_SHEET_NAME = "File mẫu"
+ECE_SHEET_NAME = "Giảng dạy HK2"
 HEADER_ROW = 3
 DATA_START_ROW = 4
 COLUMN_COUNT = 22
@@ -101,6 +102,297 @@ def _resolve_period_times(db: Any, first_period: int, last_period: int) -> tuple
     if end_time <= start_time:
         raise ValueError("Cấu hình giờ của khoảng tiết không hợp lệ")
     return start_time, end_time
+
+
+def _resolve_ece_period_times(db: Any, first_period: int, last_period: int) -> tuple[time, time]:
+    """Map numeric periods across configured shift ranges without guessing clock times."""
+    if first_period <= 0 or last_period < first_period:
+        raise ValueError("Tiết đầu/cuối không hợp lệ")
+
+    period_ranges = [
+        (config, _period_range(config.period_range))
+        for config in db.query(ShiftConfig).all()
+    ]
+    covering = []
+    for period in range(first_period, last_period + 1):
+        matches = [
+            (config, bounds)
+            for config, bounds in period_ranges
+            if bounds and bounds[0] <= period <= bounds[1]
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Tiết {period} chưa có đúng một cấu hình ca học. "
+                "Hãy kiểm tra cấu hình ca trước khi nhập."
+            )
+        covering.append((period, matches[0][0], matches[0][1]))
+
+    def boundary(period: int, at_end: bool) -> time:
+        _, config, bounds = next(item for item in covering if item[0] == period)
+        assert bounds is not None
+        group_start, group_end = bounds
+        start = datetime.combine(datetime.min.date(), config.start_time)
+        end = datetime.combine(datetime.min.date(), config.end_time)
+        if end <= start:
+            raise ValueError("Cấu hình giờ của ca học không hợp lệ")
+        period_count = group_end - group_start + 1
+        offset = period - group_start + (1 if at_end else 0)
+        value = start + timedelta(seconds=(end - start).total_seconds() * offset / period_count)
+        return value.time()
+
+    return boundary(first_period, False), boundary(last_period, True)
+
+
+def _split_lines(value: Any) -> list[str]:
+    if value is None:
+        return []
+    parts = [part.strip() for part in str(value).replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return [part for part in parts if part]
+
+
+def _ece_weekday(value: Any) -> int:
+    text = _clean(value)
+    if text is None:
+        raise ValueError("Thiếu thứ học")
+    try:
+        number = _as_int(value, "Thứ")
+    except ValueError:
+        return _weekday(value)
+    if 2 <= number <= 8:
+        return number - 1
+    if number == 1:
+        return 1
+    raise ValueError("Thứ trong file ECE phải nằm trong khoảng 2 đến 8")
+
+
+def _read_ece_timetable(worksheet: Any, db: Any) -> dict[str, Any] | None:
+    main_headers = [_clean(worksheet.cell(2, column).value) for column in (1, 2, 4)]
+    time_headers = [_clean(worksheet.cell(3, column).value) for column in (11, 12, 13)]
+    if main_headers != ["Mã học phần", "Tên học phần", "Mã lớp học phần"] or time_headers != [
+        "Thứ", "Tiết đầu", "Tiết cuối",
+    ]:
+        return None
+
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    last_class: dict[str, Any] | None = None
+    duplicate_sessions: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    for row_num in range(4, worksheet.max_row + 1):
+        values = [worksheet.cell(row_num, column).value for column in range(1, 28)]
+        if all(_clean(value) is None for value in values):
+            continue
+
+        course_code = _clean(values[0])
+        course_name = " / ".join(_split_lines(values[1])) or None
+        class_code = _clean(values[3])
+        explicit_class = bool(course_code or course_name or class_code)
+        has_schedule = any(_clean(values[index]) is not None for index in (10, 11, 12))
+
+        if explicit_class and class_code:
+            context = {
+                "course_code": course_code,
+                "course_name": course_name or class_code,
+                "class_code": class_code,
+                "student_count": values[9],
+                "credits": values[2],
+                "cohort": _clean(values[7]),
+                "program": _clean(values[8]),
+            }
+            last_class = context
+        elif explicit_class:
+            last_class = None
+            context = None
+        else:
+            context = last_class
+
+        if not has_schedule:
+            continue
+        if context is None:
+            warnings.append({
+                "row": row_num,
+                "message": "Bỏ qua dòng lịch chưa có mã lớp học phần.",
+            })
+            continue
+
+        note_text = " ".join(
+            line for index in (25, 26) for line in _split_lines(values[index])
+        )
+        if "không phải xếp phòng" in note_text.casefold():
+            warnings.append({
+                "row": row_num,
+                "message": "Bỏ qua lịch được ghi chú là không phải xếp phòng.",
+            })
+            continue
+
+        try:
+            weekdays = _split_lines(values[10])
+            first_periods = _split_lines(values[11])
+            last_periods = _split_lines(values[12])
+            if not weekdays or not first_periods or not last_periods:
+                raise ValueError("Cần có Thứ, Tiết đầu và Tiết cuối")
+
+            schedule_count = max(len(weekdays), len(first_periods), len(last_periods))
+            schedule_values = []
+            for parts, label in (
+                (weekdays, "Thứ"),
+                (first_periods, "Tiết đầu"),
+                (last_periods, "Tiết cuối"),
+            ):
+                if len(parts) == 1:
+                    parts = parts * schedule_count
+                elif len(parts) != schedule_count:
+                    raise ValueError(f"Số dòng {label} không khớp giữa các lịch")
+                schedule_values.append(parts)
+
+            student_count = _as_int(context["student_count"], "Số sinh viên tối đa") if _clean(context["student_count"]) else 40
+            if student_count <= 0:
+                raise ValueError("Số sinh viên tối đa phải lớn hơn 0")
+
+            degree = _clean(values[15])
+            lecturer = " / ".join(_split_lines(values[16])) or " / ".join(_split_lines(values[13]))
+            department = _clean(values[17])
+            class_metadata = {
+                **{key: context[key] for key in ("course_code", "credits", "cohort", "program")},
+                "lecturer_degree": degree,
+                "lecturer_department": department or _clean(values[14]),
+                "lecturer_email": _clean(values[18]),
+                "lecturer_phone": _clean(values[19]),
+                "old_lecturer": " / ".join(_split_lines(values[13])) or None,
+                "co_instructors": [],
+            }
+
+            for weekday_value, first_value, last_value in zip(*schedule_values):
+                weekday = _ece_weekday(weekday_value)
+                first_period = _as_int(first_value, "Tiết đầu")
+                last_period = _as_int(last_value, "Tiết cuối")
+                start_time, end_time = _resolve_ece_period_times(db, first_period, last_period)
+                session_metadata = {
+                    "period_start": first_period,
+                    "period_end": last_period,
+                    "teaching_location": _clean(values[21]),
+                    "teaching_format": _clean(values[22]),
+                    "language": _clean(values[23]),
+                    "special_requirements": _clean(values[24]),
+                    "notes": _clean(values[25]),
+                    "schedule_adjustment": _clean(values[26]),
+                }
+                signature = (
+                    context["class_code"].casefold(),
+                    weekday,
+                    start_time,
+                    end_time,
+                )
+                existing = duplicate_sessions.get(signature)
+                if existing:
+                    if lecturer and lecturer != existing["lecturer"]:
+                        metadata = _load_metadata(existing["_teacher_class_metadata_json"])
+                        instructors = metadata.setdefault("co_instructors", [])
+                        if lecturer not in instructors and lecturer != existing["lecturer"]:
+                            instructors.append(lecturer)
+                        existing["_teacher_class_metadata_json"] = _metadata_json(metadata)
+                        session_data = _load_metadata(existing["_teacher_session_metadata_json"])
+                        session_instructors = session_data.setdefault("co_instructors", [])
+                        if lecturer not in session_instructors:
+                            session_instructors.append(lecturer)
+                        existing["_teacher_session_metadata_json"] = _metadata_json(session_data)
+                    continue
+
+                row = {
+                    "class_code": context["class_code"],
+                    "course_name": context["course_name"],
+                    "lecturer": lecturer or None,
+                    "student_count": student_count,
+                    "weekday": weekday,
+                    "start_time": start_time.strftime("%H:%M:%S"),
+                    "end_time": end_time.strftime("%H:%M:%S"),
+                    "room_code": None,
+                    "required_room_type": "classroom",
+                    "required_equipment": None,
+                    "_teacher_template": True,
+                    "_source_row": row_num,
+                    "_teacher_class_metadata_json": _metadata_json(class_metadata),
+                    "_teacher_session_metadata_json": _metadata_json(session_metadata),
+                }
+                rows.append(row)
+                duplicate_sessions[signature] = row
+        except (ValueError, TypeError, IndexError) as exc:
+            errors.append({"row": row_num, "message": str(exc)})
+
+    merged_rows: list[dict[str, Any]] = []
+    consumed: set[int] = set()
+    linked_class_pattern = re.compile(r"học ghép\s+(?:cùng\s+)?với\s+([A-Za-z0-9_-]+)", re.IGNORECASE)
+    for row_index, row in enumerate(rows):
+        if row_index in consumed:
+            continue
+        class_metadata = _load_metadata(row["_teacher_class_metadata_json"])
+        session_metadata = _load_metadata(row["_teacher_session_metadata_json"])
+        own_code = row["class_code"]
+        row_text = " ".join(
+            str(session_metadata.get(key) or "")
+            for key in ("notes", "schedule_adjustment", "special_requirements")
+        ).casefold()
+        linked_codes = {match.casefold() for match in linked_class_pattern.findall(row_text)}
+        for candidate_index in range(row_index + 1, len(rows)):
+            if candidate_index in consumed:
+                continue
+            candidate = rows[candidate_index]
+            candidate_class_metadata = _load_metadata(candidate["_teacher_class_metadata_json"])
+            candidate_session_metadata = _load_metadata(candidate["_teacher_session_metadata_json"])
+            candidate_text = " ".join(
+                str(candidate_session_metadata.get(key) or "")
+                for key in ("notes", "schedule_adjustment", "special_requirements")
+            ).casefold()
+            candidate_links = {
+                match.casefold() for match in linked_class_pattern.findall(candidate_text)
+            }
+            if (
+                candidate["class_code"].casefold() not in linked_codes
+                and own_code.casefold() not in candidate_links
+            ):
+                continue
+            same_meeting = (
+                row["weekday"] == candidate["weekday"]
+                and row["start_time"] == candidate["start_time"]
+                and row["end_time"] == candidate["end_time"]
+            )
+            same_lecturer = (row.get("lecturer") or "").strip().casefold() == (
+                candidate.get("lecturer") or ""
+            ).strip().casefold()
+            if not same_meeting or not same_lecturer:
+                continue
+
+            source_classes = class_metadata.get("source_classes", [class_metadata])
+            source_classes += candidate_class_metadata.get(
+                "source_classes", [candidate_class_metadata]
+            )
+            class_codes = [own_code, candidate["class_code"]]
+            class_metadata = {
+                **class_metadata,
+                "course_codes": [
+                    item
+                    for item in (class_metadata.get("course_code"), candidate_class_metadata.get("course_code"))
+                    if item
+                ],
+                "source_classes": source_classes,
+            }
+            row["class_code"] = "+".join(class_codes)
+            row["course_name"] = " / ".join(
+                dict.fromkeys((row["course_name"], candidate["course_name"]))
+            )
+            row["student_count"] += candidate["student_count"]
+            row["_teacher_class_metadata_json"] = _metadata_json(class_metadata)
+            session_metadata["combined_class_codes"] = class_codes
+            row["_teacher_session_metadata_json"] = _metadata_json(session_metadata)
+            consumed.add(candidate_index)
+            break
+        merged_rows.append(row)
+
+    rows = merged_rows
+    if not rows and not errors and not warnings:
+        errors.append({"row": 4, "message": "File chưa có dòng thời khóa biểu có thể xếp phòng"})
+    return {"rows": rows, "errors": errors, "warnings": warnings}
 
 
 def _metadata_json(data: dict[str, Any]) -> str:
@@ -257,7 +549,11 @@ def read_teacher_timetable_excel(file_content: bytes, filename: str, db: Any) ->
         ws = next((s for s in wb_values.worksheets if s.title.strip().casefold() == TEACHER_SHEET_NAME.casefold()), None)
         ws_formula = wb_formulas[ws.title] if ws is not None else None
         if ws is None or ws_formula is None:
-            return None
+            ece_ws = next(
+                (s for s in wb_values.worksheets if s.title.strip().casefold() == ECE_SHEET_NAME.casefold()),
+                None,
+            )
+            return _read_ece_timetable(ece_ws, db) if ece_ws is not None else None
 
         errors: list[dict[str, Any]] = []
         number_row = [ws.cell(HEADER_ROW, col).value for col in range(1, COLUMN_COUNT + 1)]

@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import json
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from teacher_timetable_service import (
     TEACHER_TEMPLATE_PATH,
@@ -222,3 +222,85 @@ def test_legacy_cams_csv_is_not_mistaken_for_teacher_csv():
     )
 
     assert result is None
+
+
+def test_reads_ece_timetable_with_multiline_periods_and_duplicate_instructor_rows():
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Giảng dạy HK2"
+    for column, value in {
+        1: "Mã học phần",
+        2: "Tên học phần",
+        3: "Số tín chỉ",
+        4: "Mã lớp học phần",
+    }.items():
+        worksheet.cell(2, column).value = value
+    for column, value in {
+        11: "Thứ",
+        12: "Tiết đầu",
+        13: "Tiết cuối",
+    }.items():
+        worksheet.cell(3, column).value = value
+    parent_row = {
+        1: "ECE1004",
+        2: "Tin học ứng dụng trong xây dựng",
+        3: 2,
+        4: "ECE1004-01",
+        10: 80,
+        11: "6\n3",
+        12: "6\n11",
+        13: "8\n11",
+        16: "TS.",
+        17: "Nguyễn Tiến Dũng",
+        18: "Trường ĐH Việt Nhật",
+    }
+    for column, value in parent_row.items():
+        worksheet.cell(4, column).value = value
+    continuation_row = {
+        11: "6\n3",
+        12: "6\n11",
+        13: "8\n11",
+        16: "TS.",
+        17: "Nguyễn Ngọc Vinh",
+        18: "Trường ĐH Việt Nhật",
+    }
+    for column, value in continuation_row.items():
+        worksheet.cell(5, column).value = value
+    for row_number, course_code, count, linked_code in (
+        (6, "ECE3007", 70, "BCE3007"),
+        (7, "BCE3007", 20, "ECE3007"),
+    ):
+        for column, value in {
+            1: course_code,
+            2: "Máy xây dựng",
+            3: 2,
+            4: course_code,
+            10: count,
+            11: "6",
+            12: 1,
+            13: 3,
+            17: "Đoàn Văn Tú",
+            27: f"Mỹ Đình bắt đầu tiết 2 (học ghép với {linked_code})",
+        }.items():
+            worksheet.cell(row_number, column).value = value
+
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+
+    result = read_teacher_timetable_excel(output.getvalue(), "ece.xlsx", FakeDB())
+    assert result is not None
+    assert result["errors"] == []
+    assert len(result["rows"]) == 3
+    assert [row["weekday"] for row in result["rows"]] == [5, 2, 5]
+    assert result["rows"][0]["start_time"] == "11:15:00"
+    assert result["rows"][0]["end_time"] == "14:40:00"
+    metadata = json.loads(result["rows"][0]["_teacher_class_metadata_json"])
+    assert metadata["co_instructors"] == ["Nguyễn Ngọc Vinh"]
+    joint_class = result["rows"][2]
+    assert joint_class["class_code"] == "ECE3007+BCE3007"
+    assert joint_class["student_count"] == 90
+    assert json.loads(joint_class["_teacher_session_metadata_json"])["combined_class_codes"] == [
+        "ECE3007",
+        "BCE3007",
+    ]
