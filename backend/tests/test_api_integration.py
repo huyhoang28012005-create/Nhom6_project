@@ -166,6 +166,30 @@ def test_admin_can_reset_business_data_and_users_are_preserved(client: TestClien
     assert client.post("/api/auth/login", json={"username": "admin", "password": "123"}).status_code == 200
 
 
+def test_admin_can_reset_schedules_while_keeping_rooms(client: TestClient):
+    rooms_before = client.get("/api/rooms").json()
+    assert len(rooms_before) > 0
+
+    officer_headers = auth_header(client, "officer01")
+    assert client.post("/api/admin/reset-schedules", headers=officer_headers).status_code == 403
+
+    admin_headers = auth_header(client, "admin")
+    response = client.post("/api/admin/reset-schedules", headers=admin_headers)
+    assert response.status_code == 200, response.text
+    deleted = response.json()["deleted"]
+    assert deleted["course_classes"] > 0
+    assert deleted["timetable_sessions"] > 0
+    assert deleted["room_change_requests"] > 0
+
+    stats = client.get("/api/stats/overview", headers=admin_headers).json()
+    assert stats["total_rooms"] == len(rooms_before)
+    assert stats["total_classes"] == 0
+    assert stats["total_sessions"] == 0
+    assert stats["pending_change_requests"] == 0
+    assert len(client.get("/api/rooms").json()) == len(rooms_before)
+    assert client.get("/api/lookup/timetable").json()["sessions"] == []
+
+
 def test_room_catalog_import_uses_capacity_and_skips_existing_codes(client: TestClient):
     workbook = Workbook()
     worksheet = workbook.active

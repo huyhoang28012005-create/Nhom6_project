@@ -1396,3 +1396,18 @@ def reset_business_data(
     }
     db.commit()
     return {"message": "Đã xóa dữ liệu nghiệp vụ", "deleted": deleted}
+
+
+@ops_router.post("/admin/reset-schedules", summary="Xóa toàn bộ lớp học phần và lịch đã xếp, giữ nguyên phòng học và tài khoản")
+def reset_schedules_only(
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_role([ROLE_ADMIN])),
+):
+    deleted = {
+        "room_change_requests": db.query(RoomChangeRequest).delete(synchronize_session=False),
+        "student_enrollments": db.query(StudentEnrollment).delete(synchronize_session=False),
+        "timetable_sessions": db.query(TimetableSession).delete(synchronize_session=False),
+        "course_classes": db.query(CourseClass).delete(synchronize_session=False),
+    }
+    db.commit()
+    return {"message": "Đã xóa toàn bộ lịch đã xếp và giữ nguyên phòng học", "deleted": deleted}
