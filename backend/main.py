@@ -51,7 +51,6 @@ from models import CourseClass, Notification, Room, RoomBooking, TimetableSessio
 from ops_router import (
     WEEKDAY_LABELS,
     check_final_closure,
-    check_first_closure,
     check_timetable_room_booking_conflict,
     ops_router,
     seed_demo_dataset,
@@ -824,8 +823,6 @@ async def import_timetable_excel(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    check_first_closure(db)
-
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".csv")):
         raise HTTPException(
             status_code=400,
