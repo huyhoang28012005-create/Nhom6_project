@@ -23,7 +23,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import Base, get_db
-from models import AuditLog
 
 logger = logging.getLogger(__name__)
 
@@ -208,28 +207,6 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "Bearer"
     user: UserResponse
-
-
-def write_audit_log(
-    db: Session,
-    user: Optional[User],
-    action: str,
-    target: str,
-    old_value: Optional[str] = None,
-    new_value: Optional[str] = None,
-    reason: Optional[str] = None,
-) -> None:
-    log = AuditLog(
-        actor_id=user.id if user else None,
-        actor_name=user.full_name if user else "Hệ thống",
-        actor_role=user.role if user else "SYSTEM",
-        action=action,
-        target=target,
-        old_value=old_value,
-        new_value=new_value,
-        reason=reason,
-    )
-    db.add(log)
 
 
 # ==============================================================================
@@ -544,14 +521,6 @@ def create_user_by_admin(
         is_active=True,
     )
     db.add(new_user)
-    write_audit_log(
-        db,
-        admin_user,
-        action="CREATE_USER",
-        target=f"User @{username}",
-        new_value=role,
-        reason="Quản trị viên tạo tài khoản mới",
-    )
     try:
         db.commit()
     except IntegrityError:
@@ -586,7 +555,6 @@ def update_user_by_admin(
             exclude_user_id=user.id,
         )
 
-    old_role = user.role
     if body.role is not None:
         role = body.role.strip().upper()
         if role not in ALL_ROLES:
@@ -607,15 +575,6 @@ def update_user_by_admin(
     if body.department is not None:
         user.department = body.department.strip() or None
 
-    write_audit_log(
-        db,
-        admin_user,
-        action="UPDATE_USER",
-        target=f"User @{user.username}",
-        old_value=f"{old_role}",
-        new_value=f"{user.role} ({'Active' if user.is_active else 'Locked'})",
-        reason="Cập nhật hồ sơ / quyền người dùng",
-    )
     try:
         db.commit()
     except IntegrityError:
@@ -639,13 +598,6 @@ def reset_user_password(
     if not user:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
     user.hashed_password = hash_password(body.new_password)
-    write_audit_log(
-        db,
-        admin_user,
-        action="RESET_PASSWORD",
-        target=f"User @{user.username}",
-        reason="Admin cấp lại mật khẩu",
-    )
     db.commit()
     return {"message": f"Đã cấp lại mật khẩu cho tài khoản {user.username}"}
 
@@ -666,17 +618,7 @@ def toggle_user_active(
     if user.id == admin_user.id:
         raise HTTPException(status_code=409, detail="Không thể tự khóa tài khoản của chính mình")
 
-    old_state = "Active" if user.is_active else "Locked"
     user.is_active = not user.is_active
-    new_state = "Active" if user.is_active else "Locked"
-    write_audit_log(
-        db,
-        admin_user,
-        action="TOGGLE_USER_STATUS",
-        target=f"User @{user.username}",
-        old_value=old_state,
-        new_value=new_state,
-    )
     db.commit()
     db.refresh(user)
     return user

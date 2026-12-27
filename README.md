@@ -22,7 +22,7 @@
 | 2 | **Phan Quang Hoàng** | **ScrumMaster** / Dev | Algorithm Lead | Điều phối Daily Scrum; lập trình Auto Allocation Engine (Greedy Best-fit) & bộ kiểm tra ràng buộc dùng chung. |
 | 3 | **Phạm Minh Giang** | Development Team | Backend & Database | Thiết kế CSDL SQLAlchemy, API CRUD phòng/lớp/buổi học & xử lý Excel TKB. |
 | 4 | **Phạm Minh Quang** | Development Team | Frontend & UI/UX | Thiết kế giao diện Figma Make, bảng lưới TKB trực quan, màn hình tra cứu responsive 375px. |
-| 5 | **Đặng Huy Hoàng** | Development Team | **Full-stack / DevOps** | **Xác thực & RBAC 04 vai trò, tích hợp luồng End-to-End, API Tra cứu & Thống kê, Audit Log, Closure Policy & triển khai Web Online.** |
+| 5 | **Đặng Huy Hoàng** | Development Team | **Full-stack / DevOps** | **Xác thực & RBAC 04 vai trò, tích hợp luồng End-to-End, API Tra cứu & Thống kê & triển khai Web Online.** |
 | 6 | **Nghiêm Vũ Hải** | Development Team | QA / Tester Lead | Chuẩn bị dữ liệu mẫu biên, thiết kế Test Cases, kiểm thử tích hợp/hồi quy & ghi nhật ký Scrum. |
 
 ---
@@ -33,7 +33,7 @@ Khi khởi chạy Backend lần đầu (`AUTO_SEED=true`), hệ thống tự đ�
 
 | Vai trò | Username local | Quyền hạn chính |
 |---|---|---|---|
-| **Admin** (`ADMIN`) | `admin` | Toàn quyền hệ thống, Quản lý Tài khoản & RBAC (`ADM-01`), Cấu hình Closure Dates (`ADM-04`), Xem Audit Logs (`ADM-05`). |
+| **Admin** (`ADMIN`) | `admin` | Toàn quyền hệ thống, Quản lý Tài khoản & RBAC (`ADM-01`). |
 | **Cán bộ Đào tạo** (`OFFICER`) | `officer01` | Import/Export Excel TKB (`OFF-01`, `OFF-08`), Chạy **⚡ Tự động xếp phòng** (`OFF-02`), Điều chỉnh phòng trên Lưới TKB (`OFF-03..06`), Duyệt đơn đổi phòng (`OFF-07`), Xem Thống kê. |
 | **Giảng viên** (`LECTURER`) | `gv_an` | Xem lịch giảng dạy cá nhân (`LEC-01`), Tra cứu phòng trống (`LEC-02`), Gửi đơn xin đổi phòng trực tuyến (`LEC-03`) & Theo dõi trạng thái duyệt (`LEC-04`). |
 | **Sinh viên** (`STUDENT`) | `sv_minhanh` | Tra cứu TKB cá nhân theo MSSV `21021234` / `SV001` (`STU-01`), Tìm phòng trống tự học (`STU-02`), Nhận thông báo biến động phòng (`STU-03`), Báo cáo sự cố. |
@@ -54,7 +54,7 @@ Thông tin đăng nhập mẫu chỉ dùng để kiểm thử local; không côn
 * **Quy tắc xếp/đổi phòng:** Kiểm tra sức chứa, loại phòng, thiết bị, trùng lịch phòng và trùng lịch giảng viên. Cùng bộ kiểm tra được dùng cho các luồng gán phòng liên quan; import Excel từ chối toàn bộ lô khi có lỗi.
 * **Đặt phòng và tra cứu:** Đơn `PENDING`/`APPROVED` giữ phòng; kiểm tra giao nhau giữa lịch học và đơn đặt. Tra cứu phòng theo ngày xét cả lịch học lẫn đơn đang giữ chỗ.
 * **Yêu cầu đổi phòng:** Giảng viên gửi yêu cầu; Cán bộ Đào tạo/Admin xem xét. Lịch sử yêu cầu và thông báo được giới hạn theo quyền/tài khoản.
-* **Quản trị và hỗ trợ vận hành:** Quản lý tài khoản, ngày khóa, báo cáo sự cố, thống kê và nhật ký hoạt động. Nhật ký được cung cấp qua API chỉ đọc; đây là kiểm soát ở tầng ứng dụng, không phải cơ chế chống sửa dữ liệu trực tiếp trong CSDL.
+* **Quản trị và hỗ trợ vận hành:** Quản lý tài khoản, báo cáo sự cố và thống kê.
 * **Định danh tài khoản:** Email/MSSV được chuẩn hóa và kiểm tra duy nhất; đăng nhập từ chối thông tin định danh mơ hồ thay vì chọn một tài khoản tùy ý.
 
 Chi tiết các ràng buộc và giới hạn của thuật toán được mô tả trong [đặc tả Allocation](docs/allocation-spec.md). Greedy Best-fit là thuật toán heuristic, cho kết quả tái lập nhưng **không đảm bảo tối ưu toàn cục**.

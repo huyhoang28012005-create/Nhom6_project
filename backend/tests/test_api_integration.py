@@ -21,7 +21,7 @@ from auth import create_access_token
 from database import Base, get_db
 from main import app
 from models import CourseClass
-from ops_router import ensure_settings_and_shifts, seed_demo_dataset
+from ops_router import seed_demo_dataset
 
 
 @pytest.fixture()
@@ -36,8 +36,6 @@ def client():
 
     with TestingSessionLocal() as db:
         seed_demo_dataset(db, reset=False)
-        # Keep workflow tests independent of the demo semester and wall clock.
-        ensure_settings_and_shifts(db).enforce_closure = False
         db.commit()
 
     def override_get_db():
@@ -166,9 +164,6 @@ def test_admin_can_reset_business_data_and_users_are_preserved(client: TestClien
     assert users_response.status_code == 200
     assert {user["username"] for user in users_response.json()} >= {"admin", "officer01"}
     assert client.post("/api/auth/login", json={"username": "admin", "password": "123"}).status_code == 200
-    audit_logs = client.get("/api/audit-logs", headers=admin_headers)
-    assert audit_logs.status_code == 200
-    assert any(log["action"] == "RESET_DATA" for log in audit_logs.json())
 
 
 def test_room_catalog_import_uses_capacity_and_skips_existing_codes(client: TestClient):
@@ -530,7 +525,7 @@ def test_collision_br01_capacity_br02_and_change_request_audit_br04(client: Test
     )
     assert overload_ok.status_code == 409
 
-    # LEC-03 & OFF-07: Giảng viên gửi đơn xin đổi phòng -> Cán bộ Đào tạo duyệt -> Ghi Audit Log (BR-04)
+    # LEC-03 & OFF-07: Giảng viên gửi đơn xin đổi phòng -> Cán bộ Đào tạo duyệt
     s_csdl = next(s for s in sessions if s["room_id"] == rooms["B1-204"]["id"])
     incompatible = client.post(
         "/api/change-requests",
@@ -576,36 +571,13 @@ def test_collision_br01_capacity_br02_and_change_request_audit_br04(client: Test
     updated_s = client.get(f"/api/timetable/sessions/{s_csdl['id']}").json()
     assert updated_s["room_id"] == rooms["A1-402"]["id"]
 
-    logs = client.get("/api/audit-logs", headers=off_h).json()
-    assert any(lg["action"] == "APPROVE_CHANGE_REQUEST" for lg in logs)
 
-
-def test_closure_dates_br03_and_student_lookup_stu01(client: TestClient):
-    off_h = auth_header(client, "officer01")
-
+def test_student_lookup_stu01(client: TestClient):
     # Tra cứu lịch sinh viên công khai theo MSSV 21021234 (STU-01)
     stu = client.get("/api/lookup/timetable?student_code=21021234")
     assert stu.status_code == 200
     assert stu.json()["student"]["student_name"] == "Nguyễn Minh Anh"
     assert stu.json()["total"] >= 4
-
-    # ADM-04: Final <= First bị từ chối 422
-    bad_cfg = client.put(
-        "/api/settings",
-        json={"first_closure_date": "2026-12-20", "final_closure_date": "2026-12-10", "enforce_closure": True},
-        headers=off_h,
-    )
-    assert bad_cfg.status_code == 422
-
-    # BR-03: Đặt cả hai mốc về quá khứ -> Khóa Auto Allocation và khóa sửa phòng
-    lock_cfg = client.put(
-        "/api/settings",
-        json={"first_closure_date": "2020-01-01", "final_closure_date": "2020-02-01", "enforce_closure": True},
-        headers=off_h,
-    )
-    assert lock_cfg.status_code == 200
-
-    assert client.post("/api/allocation/run", json={"apply": True}, headers=off_h).status_code == 403
 def test_notifications_are_private_and_read_state_is_per_user(
     client: TestClient,
 ):
@@ -1014,7 +986,6 @@ def test_concurrent_bookings_for_same_slot_create_one_reservation(tmp_path):
 
     with TestingSessionLocal() as db:
         seed_demo_dataset(db, reset=False)
-        ensure_settings_and_shifts(db).enforce_closure = False
         db.commit()
 
     def override_get_db():

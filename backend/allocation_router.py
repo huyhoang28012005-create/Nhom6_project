@@ -1,4 +1,4 @@
-"""API cho Auto Allocation Engine (Phan Quang Hoàng) - Đã tích hợp RBAC, BR-03 & Audit Log (Đặng Huy Hoàng).
+"""API cho Auto Allocation Engine (Phan Quang Hoàng) - Đã tích hợp RBAC (Đặng Huy Hoàng).
 
 - POST /api/allocation/run       : xếp tự động (mặc định chỉ xem trước, apply=true mới lưu DB)
 - POST /api/allocation/validate  : kiểm tra một phép gán/đổi phòng thủ công bằng cùng hàm validate
@@ -30,12 +30,10 @@ from auth import (
     ROLE_OFFICER,
     User,
     require_role,
-    write_audit_log,
 )
 from database import get_db, lock_rows_for_update
 from excel_service import parse_shift
 from models import CourseClass, Notification, Room, RoomBooking, TimetableSession
-from ops_router import check_first_closure
 
 allocation_router = APIRouter(prefix="/api/allocation", tags=["Allocation"])
 
@@ -154,7 +152,6 @@ def run_allocation(
 
     if body.apply:
         lock_rows_for_update(db, Room)
-        check_first_closure(db)
 
     q = db.query(TimetableSession, CourseClass).join(
         CourseClass, CourseClass.id == TimetableSession.class_id
@@ -199,14 +196,6 @@ def run_allocation(
             else:
                 by_id[p.session_id].room_id = p.room_id
 
-        write_audit_log(
-            db,
-            current_user,
-            action="AUTO_ALLOCATE",
-            target=f"{len(result.assigned)}/{result.summary['total']} buổi học",
-            new_value=", ".join(f"{p.class_code}->{p.room_code}" for p in result.assigned[:6]),
-            reason="Kích hoạt Auto Allocation Engine (Greedy Best-fit)",
-        )
         db.add(
             Notification(
                 target_role=None,

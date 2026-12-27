@@ -3,9 +3,8 @@ CAMS - Module Tích hợp Nghiệp vụ Sprint 2 & Sprint 3 (Đặng Huy Hoàng)
 Bao gồm:
 - Tra cứu Phòng trống & Tra cứu Thời khóa biểu theo MSSV / Giảng viên / Lớp (STU-01, STU-02, LEC-01, LEC-02)
 - Thống kê & Báo cáo hiệu suất khai thác phòng học (Sprint 3 Analytics)
-- Cấu hình Ca học & Mốc thời hạn Closure Dates (ADM-03, ADM-04, BR-03)
 - Đơn xin đổi phòng & Phê duyệt tự động cập nhật TKB (LEC-03, LEC-04, OFF-07)
-- Đặt phòng học nhóm, Báo cáo sự cố, Thông báo & Nhật ký kiểm toán Audit Log (ADM-05, BR-04, STU-03)
+- Đặt phòng học nhóm, Báo cáo sự cố & Thông báo (STU-03)
 - Khởi tạo bộ dữ liệu mẫu chuẩn nghiệm thu (Seed Demo Data)
 """
 
@@ -38,12 +37,10 @@ from auth import (
     ensure_demo_users,
     get_current_user,
     require_role,
-    write_audit_log,
 )
 from database import get_db, lock_row_for_update
 from excel_service import DEFAULT_SHIFT_TIMES, parse_shift
 from models import (
-    AuditLog,
     CourseClass,
     IssueReport,
     Notification,
@@ -53,11 +50,10 @@ from models import (
     RoomChangeRequest,
     ShiftConfig,
     StudentEnrollment,
-    SystemSetting,
     TimetableSession,
 )
 
-ops_router = APIRouter(prefix="/api", tags=["Integration, Lookup, Stats & Governance"])
+ops_router = APIRouter(prefix="/api", tags=["Integration, Lookup & Stats"])
 
 
 WEEKDAY_LABELS = {
@@ -87,19 +83,7 @@ def infer_shift_number(start_t: time, end_t: time) -> Optional[int]:
     return None
 
 
-def ensure_settings_and_shifts(db: Session) -> SystemSetting:
-    setting = db.query(SystemSetting).first()
-    if not setting:
-        setting = SystemSetting(
-            semester_name="Học kỳ 1 · Năm học 2026–2027",
-            first_closure_date="2026-12-15",
-            final_closure_date="2026-12-31",
-            enforce_closure=True,
-        )
-        db.add(setting)
-        db.commit()
-        db.refresh(setting)
-
+def ensure_shifts(db: Session) -> None:
     if db.query(ShiftConfig).count() == 0:
         for num, name, periods, s, e in STANDARD_SHIFTS:
             db.add(
@@ -112,46 +96,6 @@ def ensure_settings_and_shifts(db: Session) -> SystemSetting:
                 )
             )
         db.commit()
-
-    return setting
-
-
-def check_first_closure(db: Session) -> None:
-    """BR-03: Quá First Closure Date -> Khóa tải file Excel TKB thô và tự động xếp phòng."""
-    setting = ensure_settings_and_shifts(db)
-    if not setting.enforce_closure:
-        return
-    try:
-        first_dt = date.fromisoformat(setting.first_closure_date)
-    except ValueError:
-        return
-    if date.today() > first_dt:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Đã quá hạn First Closure Date ({setting.first_closure_date}). "
-                "Chức năng nạp thời khóa biểu và tự động xếp phòng đã bị khóa (BR-03)."
-            ),
-        )
-
-
-def check_final_closure(db: Session) -> None:
-    """BR-03: Quá Final Closure Date -> Chế độ Read-only, khóa đổi phòng và đơn xin đổi phòng."""
-    setting = ensure_settings_and_shifts(db)
-    if not setting.enforce_closure:
-        return
-    try:
-        final_dt = date.fromisoformat(setting.final_closure_date)
-    except ValueError:
-        return
-    if date.today() > final_dt:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Đã quá hạn Final Closure Date ({setting.final_closure_date}). "
-                "Hệ thống đang ở chế độ Chỉ đọc (Read-only), không thể điều chỉnh hay đổi phòng (BR-03)."
-            ),
-        )
 
 
 def serialize_enriched_session(
@@ -550,88 +494,7 @@ def get_statistics_overview(
 
 
 # ==============================================================================
-# 3. CẤU HÌNH HỆ THỐNG, CA HỌC & CLOSURE DATES (ADM-03, ADM-04, BR-03)
-# ==============================================================================
-
-class SettingsUpdateRequest(BaseModel):
-    semester_name: Optional[str] = None
-    first_closure_date: str
-    final_closure_date: str
-    enforce_closure: bool = True
-
-
-@ops_router.get("/settings", summary="Xem cấu hình học kỳ, ca học & mốc Closure Dates")
-def get_system_settings(db: Session = Depends(get_db)):
-    setting = ensure_settings_and_shifts(db)
-    shifts = db.query(ShiftConfig).order_by(ShiftConfig.shift_number).all()
-    today = date.today()
-    first_dt = date.fromisoformat(setting.first_closure_date)
-    final_dt = date.fromisoformat(setting.final_closure_date)
-
-    return {
-        "semester_name": setting.semester_name,
-        "first_closure_date": setting.first_closure_date,
-        "final_closure_date": setting.final_closure_date,
-        "enforce_closure": setting.enforce_closure,
-        "today": today.isoformat(),
-        "is_past_first_closure": bool(setting.enforce_closure and today > first_dt),
-        "is_past_final_closure": bool(setting.enforce_closure and today > final_dt),
-        "days_until_first_closure": (first_dt - today).days,
-        "days_until_final_closure": (final_dt - today).days,
-        "shifts": [
-            {
-                "shift_number": sh.shift_number,
-                "shift_name": sh.shift_name,
-                "period_range": sh.period_range,
-                "start_time": sh.start_time.strftime("%H:%M"),
-                "end_time": sh.end_time.strftime("%H:%M"),
-            }
-            for sh in shifts
-        ],
-    }
-
-
-@ops_router.put("/settings", summary="Cập nhật mốc First/Final Closure Date (ADM-04)")
-def update_system_settings(
-    body: SettingsUpdateRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
-):
-    try:
-        first_dt = date.fromisoformat(body.first_closure_date)
-        final_dt = date.fromisoformat(body.final_closure_date)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="Định dạng ngày phải là YYYY-MM-DD")
-
-    if final_dt <= first_dt:
-        raise HTTPException(
-            status_code=422,
-            detail="Ràng buộc ADM-04: Final Closure Date bắt buộc phải sau First Closure Date",
-        )
-
-    setting = ensure_settings_and_shifts(db)
-    old_val = f"First={setting.first_closure_date}, Final={setting.final_closure_date}, Enforce={setting.enforce_closure}"
-    if body.semester_name:
-        setting.semester_name = body.semester_name.strip()
-    setting.first_closure_date = body.first_closure_date
-    setting.final_closure_date = body.final_closure_date
-    setting.enforce_closure = body.enforce_closure
-
-    write_audit_log(
-        db,
-        current_user,
-        action="UPDATE_CLOSURE_SETTINGS",
-        target="SystemSetting",
-        old_value=old_val,
-        new_value=f"First={setting.first_closure_date}, Final={setting.final_closure_date}, Enforce={setting.enforce_closure}",
-        reason="Cập nhật cấu hình thời hạn đóng hệ thống",
-    )
-    db.commit()
-    return get_system_settings(db)
-
-
-# ==============================================================================
-# 4. ĐƠN XIN ĐỔI PHÒNG CỦA GIẢNG VIÊN & PHÊ DUYỆT (LEC-03, LEC-04, OFF-07)
+# 3. ĐƠN XIN ĐỔI PHÒNG CỦA GIẢNG VIÊN & PHÊ DUYỆT (LEC-03, LEC-04, OFF-07)
 # ==============================================================================
 
 class ChangeRequestCreate(BaseModel):
@@ -741,8 +604,6 @@ def create_change_request(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_LECTURER, ROLE_OFFICER, ROLE_ADMIN])),
 ):
-    check_final_closure(db)
-
     session = db.query(TimetableSession).filter(TimetableSession.id == body.session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Không tìm thấy buổi học")
@@ -802,15 +663,6 @@ def create_change_request(
         status="PENDING",
     )
     db.add(req)
-    write_audit_log(
-        db,
-        current_user,
-        action="CREATE_CHANGE_REQUEST",
-        target=f"{course.class_code} (Session #{session.id})",
-        old_value=str(session.room_id or "None"),
-        new_value=new_room.room_code,
-        reason=body.reason.strip(),
-    )
     db.commit()
     db.refresh(req)
     return {"message": "Đã gửi đơn xin đổi phòng, đang chờ Phòng Đào tạo xét duyệt", "id": req.id}
@@ -826,8 +678,6 @@ def review_change_request(
     db: Session = Depends(get_db),
     officer: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    check_final_closure(db)
-
     req = db.query(RoomChangeRequest).filter(RoomChangeRequest.id == req_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy đơn xin đổi phòng")
@@ -864,15 +714,6 @@ def review_change_request(
                     f"{new_room.room_code if new_room else ''} đã bị từ chối: {req.reject_reason}"
                 ),
             )
-        )
-        write_audit_log(
-            db,
-            officer,
-            action="REJECT_CHANGE_REQUEST",
-            target=f"Request #{req.id} ({course.class_code if course else ''})",
-            old_value=old_room.room_code if old_room else "Chưa gán",
-            new_value=new_room.room_code if new_room else "",
-            reason=req.reject_reason,
         )
         db.commit()
         return {"message": "Đã từ chối đơn đổi phòng", "status": "REJECTED"}
@@ -941,21 +782,12 @@ def review_change_request(
             ),
         )
     )
-    write_audit_log(
-        db,
-        officer,
-        action="APPROVE_CHANGE_REQUEST",
-        target=f"{course.class_code} (Session #{session.id})",
-        old_value=old_code,
-        new_value=new_room.room_code,
-        reason=req.reason,
-    )
     db.commit()
     return {"message": f"Đã duyệt và cập nhật phòng {new_room.room_code}", "status": "APPROVED"}
 
 
 # ==============================================================================
-# 5. ĐẶT PHÒNG HỌC NHÓM, BÁO CÁO SỰ CỐ, THÔNG BÁO & AUDIT LOG (ADM-05 / BR-04)
+# 4. ĐẶT PHÒNG HỌC NHÓM, BÁO CÁO SỰ CỐ & THÔNG BÁO (STU-03)
 # ==============================================================================
 
 class RoomBookingCreate(BaseModel):
@@ -1086,7 +918,6 @@ def create_booking(
     room = lock_row_for_update(db, Room, body.room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Không tìm thấy phòng học")
-    check_final_closure(db)
     if body.attendee_count > room.capacity:
         raise HTTPException(
             status_code=409,
@@ -1134,8 +965,6 @@ def cancel_booking(
         raise HTTPException(status_code=403, detail="Bạn không có quyền hủy lượt đặt phòng này")
     lock_row_for_update(db, Room, booking.room_id)
     finish_pending_booking(db, booking.id, "CANCELLED")
-    write_audit_log(db, current_user, action="CANCEL_BOOKING", target=f"Booking #{booking.id}",
-                    old_value="PENDING", new_value="CANCELLED")
     db.commit()
     return {"message": "Đã hủy đặt phòng thành công"}
 
@@ -1154,7 +983,6 @@ def review_booking(
     if not room:
         raise HTTPException(status_code=404, detail="Không tìm thấy phòng học")
     if body.action == "APPROVE":
-        check_final_closure(db)
         db.refresh(booking)
     finish_pending_booking(db, booking.id, "APPROVED" if body.action == "APPROVE" else "REJECTED")
     if body.action == "APPROVE":
@@ -1171,13 +999,6 @@ def review_booking(
                 f"đã {'được duyệt' if booking.status == 'APPROVED' else 'bị từ chối'}."
             ),
         )
-    )
-    write_audit_log(
-        db,
-        officer,
-        action=f"{body.action}_BOOKING",
-        target=f"Booking #{booking.id} ({room.room_code if room else ''})",
-        new_value=booking.status,
     )
     db.commit()
     return {"message": "Đã cập nhật trạng thái đặt phòng", "status": booking.status}
@@ -1339,35 +1160,12 @@ def mark_all_notifications_read(
     }
 
 
-@ops_router.get("/audit-logs", summary="Xem Nhật ký kiểm toán hệ thống bất biến (ADM-05, BR-04)")
-def list_audit_logs(
-    limit: int = Query(default=100, ge=1, le=500),
-    db: Session = Depends(get_db),
-    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
-):
-    logs = db.query(AuditLog).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).all()
-    return [
-        {
-            "id": lg.id,
-            "actor_name": lg.actor_name,
-            "actor_role": lg.actor_role,
-            "action": lg.action,
-            "target": lg.target,
-            "old_value": lg.old_value or "—",
-            "new_value": lg.new_value or "—",
-            "reason": lg.reason or "",
-            "created_at": lg.created_at.strftime("%d/%m/%Y %H:%M:%S") if lg.created_at else "",
-        }
-        for lg in logs
-    ]
-
-
 # ==============================================================================
-# 6. KHỞI TẠO BỘ DỮ LIỆU MẪU CHUẨN NGHIỆM THU SPRINT 2 & SPRINT 3
+# 5. KHỞI TẠO BỘ DỮ LIỆU MẪU CHUẨN NGHIỆM THU SPRINT 2 & SPRINT 3
 # ==============================================================================
 
 def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
-    ensure_settings_and_shifts(db)
+    ensure_shifts(db)
     ensure_demo_users(db)
 
     if reset:
@@ -1558,14 +1356,6 @@ def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
         ]
     )
 
-    write_audit_log(
-        db,
-        None,
-        action="SEED_DEMO_DATA",
-        target="CAMS Database",
-        new_value=f"{len(demo_rooms)} phòng, {len(demo_classes)} lớp, {len(demo_sessions)} buổi học",
-        reason="Khởi tạo dữ liệu mẫu phục vụ kiểm thử & demo",
-    )
     db.commit()
 
     return {
@@ -1604,13 +1394,5 @@ def reset_business_data(
         "course_classes": db.query(CourseClass).delete(synchronize_session=False),
         "rooms": db.query(Room).delete(synchronize_session=False),
     }
-    write_audit_log(
-        db,
-        admin_user,
-        action="RESET_DATA",
-        target="CAMS business data",
-        new_value="0",
-        reason="Admin reset toàn bộ dữ liệu nghiệp vụ",
-    )
     db.commit()
     return {"message": "Đã xóa dữ liệu nghiệp vụ", "deleted": deleted}

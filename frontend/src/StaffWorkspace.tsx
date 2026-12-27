@@ -4,7 +4,6 @@ import {
   apiFetch,
   downloadFromApi,
   type AllocationRunResponse,
-  type AuditLogItem,
   type AuthUser,
   type BookingItem,
   type ChangeRequestItem,
@@ -13,7 +12,6 @@ import {
   type Role,
   type RoomItem,
   type StatsOverview,
-  type SystemSettingsData,
 } from "./api";
 import { Btn, Card, Chip, Empty, Field, I, inp, roomTypeLabel, ToastBanner } from "./ui";
 
@@ -259,29 +257,23 @@ function DashboardTab({
   );
 }
 
-/* ==================== 2. IMPORT EXCEL TKB (OFF-01, BR-03) ==================== */
+/* ==================== 2. IMPORT EXCEL TKB (OFF-01) ==================== */
 function ImportTKBTab({
   online,
-  settings,
   onImported,
   flash,
 }: {
   online: boolean;
-  settings: SystemSettingsData | null;
   onImported: () => Promise<void>;
   flash: (t: "r" | "a" | "g", m: string) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
-  const [previewClosed, setPreviewClosed] = useState(false);
   const [resultMsg, setResultMsg] = useState<{
     count?: number;
     errors?: Array<{ row: number; message: string }>;
     warnings?: Array<{ row: number; message: string }>;
   } | null>(null);
-
-  const realClosed = settings?.is_past_first_closure ?? false;
-  const closed = realClosed || previewClosed;
 
   const handleUpload = async () => {
     if (!file) {
@@ -331,45 +323,17 @@ function ImportTKBTab({
           <h1 className="text-[28px] font-bold">Import thời khóa biểu thô (OFF-01)</h1>
           <p className="text-sm text-mute">Hỗ trợ template 22 cột “File mẫu”, template ECE 27 cột “Giảng dạy HK2” và file CAMS cũ</p>
         </div>
-        <div className="flex rounded-xl bg-white p-1 shadow-sm">
-          {[
-            ["Theo thời hạn thật", false],
-            ["Xem thử khóa BR-03", true],
-          ].map(([l, v]) => (
-            <button
-              key={String(l)}
-              onClick={() => setPreviewClosed(v as boolean)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${previewClosed === v ? "bg-navy text-white" : "text-mute"}`}
-            >
-              {l as string}
-            </button>
-          ))}
-        </div>
       </div>
 
-      <div className={`flex items-center gap-3 rounded-xl p-4 text-sm ${closed ? "bg-red-50 text-red-800" : "bg-blue-50 text-navy"}`}>
-        <I n={closed ? "lock" : "clock"} />
-        <span>
-          Hạn chót nạp thời khóa biểu (<b>First Closure Date - BR-03</b>):{" "}
-          <b>{settings?.first_closure_date || "2026-12-15"}</b> —{" "}
-          {closed ? "Đã khóa chức năng nạp TKB và xếp tự động" : `Đang mở (còn ${settings?.days_until_first_closure ?? 22} ngày)`}
-        </span>
-      </div>
-
-      <Card className={`space-y-4 ${closed ? "opacity-65" : ""}`}>
-        <label
-          className={`grid cursor-pointer place-items-center rounded-2xl border-2 border-dashed px-4 py-10 text-center transition ${
-            closed ? "pointer-events-none border-slate-300 bg-slate-100" : "border-brand/50 bg-blue-50/40 hover:bg-blue-50"
-          }`}
-        >
+      <Card className="space-y-4">
+        <label className="grid cursor-pointer place-items-center rounded-2xl border-2 border-dashed border-brand/50 bg-blue-50/40 px-4 py-10 text-center transition hover:bg-blue-50">
           <input
             type="file"
             accept=".xlsx,.csv"
-            disabled={closed}
             className="hidden"
             onChange={(e) => setFile(e.target.files?.[0] || null)}
           />
-          <span className={`grid size-14 place-items-center rounded-full ${closed ? "bg-slate-300 text-slate-600" : "bg-navy text-white"}`}>
+          <span className="grid size-14 place-items-center rounded-full bg-navy text-white">
             <I n="down" s={26} c="rotate-180" />
           </span>
           <p className="mt-3 font-semibold">
@@ -395,7 +359,7 @@ function ImportTKBTab({
             Tải template giảng viên CAMS_teacher_timetable_template.xlsx
           </button>
 
-          <Btn disabled={closed || !file} loading={busy} onClick={handleUpload} className="!bg-brand hover:!bg-blue-600">
+          <Btn disabled={!file} loading={busy} onClick={handleUpload} className="!bg-brand hover:!bg-blue-600">
             <I n="down" s={18} c="rotate-180" />
             Tải lên & Kiểm tra dữ liệu
           </Btn>
@@ -448,14 +412,12 @@ function AssignTab({
   online,
   sessions,
   rooms,
-  settings,
   onReload,
   flash,
 }: {
   online: boolean;
   sessions: EnrichedSession[];
   rooms: RoomItem[];
-  settings: SystemSettingsData | null;
   onReload: () => Promise<void>;
   flash: (t: "r" | "a" | "g", m: string) => void;
 }) {
@@ -473,8 +435,6 @@ function AssignTab({
   const unassignedCount = pending.length;
   const targetIds = selection === null ? null : pending.filter((s) => selection.includes(s.id)).map((s) => s.id);
   const targetCount = targetIds?.length ?? unassignedCount;
-  const firstClosed = settings?.is_past_first_closure ?? false;
-  const finalClosed = settings?.is_past_final_closure ?? false;
 
   const runEngine = async (applyToDb: boolean) => {
     if (!online) {
@@ -579,7 +539,7 @@ function AssignTab({
             Xem trước Best-fit
           </Btn>
           <Btn
-            disabled={allocating || firstClosed || !targetCount}
+            disabled={allocating || !targetCount}
             loading={allocating}
             onClick={() => runEngine(true)}
             className="!bg-amber !text-ink hover:!bg-amber/90"
@@ -788,7 +748,7 @@ function AssignTab({
                     )}
                   </td>
                   <td className="px-4 py-3">
-                    <Btn v="s" className="!h-9 !px-3 !text-xs" disabled={finalClosed} onClick={() => openManualModal(s)}>
+                    <Btn v="s" className="!h-9 !px-3 !text-xs" onClick={() => openManualModal(s)}>
                       Đổi phòng
                     </Btn>
                   </td>
@@ -848,7 +808,7 @@ function AssignTab({
                 <Btn v="s" onClick={() => setEditing(null)}>
                   Hủy
                 </Btn>
-                <Btn loading={savingManual} disabled={finalClosed} onClick={submitManualChange}>
+                <Btn loading={savingManual} onClick={submitManualChange}>
                   Lưu thay đổi
                 </Btn>
               </div>
@@ -947,7 +907,7 @@ function ApproveTab({
     <div className="space-y-6">
       <div>
         <h1 className="text-[28px] font-bold">Xét duyệt Đơn xin đổi phòng (OFF-07)</h1>
-        <p className="text-sm text-mute">Khi bấm Duyệt, hệ thống tự động kiểm tra xung đột BR-01, đổi phòng TKB, ghi Audit Log và gửi thông báo</p>
+        <p className="text-sm text-mute">Khi bấm Duyệt, hệ thống tự động kiểm tra xung đột BR-01, đổi phòng TKB và gửi thông báo</p>
       </div>
 
       <div className="flex flex-wrap gap-1 rounded-xl bg-white p-1 shadow-sm w-fit">
@@ -1540,7 +1500,7 @@ function ExportTab({
   );
 }
 
-/* ==================== 7. QUẢN TRỊ USER RBAC (ADM-01) & CẤU HÌNH / AUDIT LOG (ADM-03..05) ==================== */
+/* ==================== 7. QUẢN TRỊ USER RBAC (ADM-01) ==================== */
 function UsersAdminTab({
   online,
   flash,
@@ -1809,138 +1769,6 @@ function UsersAdminTab({
   );
 }
 
-function GovernanceTab({
-  online,
-  settings,
-  onReloadSettings,
-  flash,
-}: {
-  online: boolean;
-  settings: SystemSettingsData | null;
-  onReloadSettings: () => Promise<void>;
-  flash: (t: "r" | "a" | "g", m: string) => void;
-}) {
-  const [firstDate, setFirstDate] = useState(settings?.first_closure_date || "2026-12-15");
-  const [finalDate, setFinalDate] = useState(settings?.final_closure_date || "2026-12-31");
-  const [enforce, setEnforce] = useState(settings?.enforce_closure ?? true);
-  const [logs, setLogs] = useState<AuditLogItem[]>([]);
-
-  useEffect(() => {
-    if (settings) {
-      setFirstDate(settings.first_closure_date);
-      setFinalDate(settings.final_closure_date);
-      setEnforce(settings.enforce_closure);
-    }
-  }, [settings]);
-
-  useEffect(() => {
-    if (!online) return;
-    apiFetch<AuditLogItem[]>("/api/audit-logs?limit=50")
-      .then(setLogs)
-      .catch(() => {});
-  }, [online, settings]);
-
-  const saveSettings = async () => {
-    try {
-      await apiFetch("/api/settings", {
-        method: "PUT",
-        body: JSON.stringify({
-          first_closure_date: firstDate,
-          final_closure_date: finalDate,
-          enforce_closure: enforce,
-        }),
-      });
-      await onReloadSettings();
-      const freshLogs = await apiFetch<AuditLogItem[]>("/api/audit-logs?limit=50");
-      setLogs(freshLogs);
-      flash("g", "Đã lưu cấu hình Closure Dates (ADM-04 / BR-03)");
-    } catch (err) {
-      flash("r", err instanceof Error ? err.message : "Lỗi cập nhật cấu hình");
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <h1 className="text-[28px] font-bold">Cấu hình Hệ thống & Nhật ký Kiểm toán (ADM-03, ADM-04, ADM-05)</h1>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="space-y-4">
-          <h2 className="text-lg font-semibold">Mốc thời hạn Closure Dates (BR-03)</h2>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="First Closure Date (Khóa nạp & xếp TKB)">
-              <input type="date" className={inp} value={firstDate} onChange={(e) => setFirstDate(e.target.value)} />
-            </Field>
-            <Field label="Final Closure Date (Chế độ Read-only)">
-              <input type="date" className={inp} value={finalDate} onChange={(e) => setFinalDate(e.target.value)} />
-            </Field>
-          </div>
-          <label className="flex items-center gap-2 text-sm font-medium">
-            <input type="checkbox" checked={enforce} onChange={(e) => setEnforce(e.target.checked)} className="size-4 accent-navy" />
-            Kích hoạt kiểm soát tự động chính sách khóa hệ thống theo ngày (BR-03)
-          </label>
-          <Btn onClick={saveSettings}>Lưu cấu hình thời hạn</Btn>
-        </Card>
-
-        <Card className="space-y-3">
-          <h2 className="text-lg font-semibold">Khung Ca tiết học chuẩn của trường (ADM-03)</h2>
-          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-            {(settings?.shifts || SHIFTS.map((s) => ({ shift_number: s.n, shift_name: s.name, period_range: s.periods, start_time: s.start.slice(0, 5), end_time: s.end.slice(0, 5) }))).map(
-              (sh) => (
-                <div key={sh.shift_number} className="rounded-xl bg-soft p-3">
-                  <b className="text-navy">{sh.shift_name}</b> ({sh.period_range})
-                  <p className="mt-0.5 text-mute">
-                    {sh.start_time} – {sh.end_time}
-                  </p>
-                </div>
-              ),
-            )}
-          </div>
-        </Card>
-      </div>
-
-      <Card className="overflow-x-auto !p-0">
-        <div className="flex items-center justify-between p-6 pb-3">
-          <div>
-            <h2 className="text-lg font-semibold">Nhật ký Kiểm toán Hệ thống (Audit Trail - BR-04)</h2>
-            <p className="text-xs text-mute">Bản ghi chỉ đọc, tự động lưu vết mọi thao tác gán/đổi phòng, phê duyệt và quản trị</p>
-          </div>
-          <Chip t="b">{logs.length} bản ghi gần nhất</Chip>
-        </div>
-        <table className="w-full min-w-[820px] text-left text-xs">
-          <thead className="bg-soft uppercase text-mute">
-            <tr>
-              <th className="px-4 py-2.5">Thời gian</th>
-              <th className="px-4 py-2.5">Người thực hiện</th>
-              <th className="px-4 py-2.5">Hành động</th>
-              <th className="px-4 py-2.5">Đối tượng</th>
-              <th className="px-4 py-2.5">Giá trị cũ → Mới</th>
-              <th className="px-4 py-2.5">Ghi chú / Lý do</th>
-            </tr>
-          </thead>
-          <tbody>
-            {logs.map((lg) => (
-              <tr key={lg.id} className="border-t border-slate-100">
-                <td className="px-4 py-2.5 whitespace-nowrap text-mute">{lg.created_at}</td>
-                <td className="px-4 py-2.5 font-medium">
-                  {lg.actor_name} <span className="text-mute">({lg.actor_role})</span>
-                </td>
-                <td className="px-4 py-2.5">
-                  <Chip t="b">{lg.action}</Chip>
-                </td>
-                <td className="px-4 py-2.5 font-semibold text-navy">{lg.target}</td>
-                <td className="px-4 py-2.5">
-                  {lg.old_value} → <b>{lg.new_value}</b>
-                </td>
-                <td className="px-4 py-2.5 text-mute">{lg.reason}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
-    </div>
-  );
-}
-
 /* ==================== STAFF / ADMIN SHELL ==================== */
 export function StaffWorkspace({
   user,
@@ -1955,13 +1783,9 @@ export function StaffWorkspace({
   const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [sessions, setSessions] = useState<EnrichedSession[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const requestId = useRef(0);
-  const [settings, setSettings] = useState<SystemSettingsData | null>(null);
   const [toast, setToast] = useState<{ t: "r" | "a" | "g"; m: string } | null>(null);
-
-  useEffect(() => {
-    if (tab === "governance") setTab("dashboard");
-  }, [tab]);
 
   const flash = (t: "r" | "a" | "g", m: string) => {
     setToast({ t, m });
@@ -1973,20 +1797,19 @@ export function StaffWorkspace({
     setLoadFailed(false);
     if (!online) { setLoadFailed(true); return; }
     try {
-      const [rm, tt, cfg] = await Promise.all([
+      const [rm, tt] = await Promise.all([
         apiFetch<RoomItem[]>("/api/rooms"),
         apiFetch<{ sessions: EnrichedSession[] }>("/api/lookup/timetable"),
-        apiFetch<SystemSettingsData>("/api/settings"),
       ]);
       if (id !== requestId.current) return;
       setRooms(rm);
       setSessions(tt.sessions);
-      setSettings(cfg);
+      setLoaded(true);
     } catch {
       if (id !== requestId.current) return;
       setRooms([]);
       setSessions([]);
-      setSettings(null);
+      setLoaded(false);
       setLoadFailed(true);
     }
   };
@@ -2068,15 +1891,15 @@ export function StaffWorkspace({
       <main className="mx-auto max-w-[1220px] p-4 pb-28 lg:p-8">
         {loadFailed ? (
           <div role="alert">Không thể tải dữ liệu quản trị. <Btn onClick={reloadAll}>Thử lại</Btn></div>
-        ) : !settings ? <p role="status">Đang tải dữ liệu...</p> : <>
+        ) : !loaded ? <p role="status">Đang tải dữ liệu...</p> : <>
         {tab === "dashboard" && (
           <DashboardTab online={online} isAdmin={user.role === "ADMIN"} sessions={sessions} rooms={rooms} onRefreshAll={reloadAll} flash={flash} />
         )}
         {tab === "import" && (
-          <ImportTKBTab online={online} settings={settings} onImported={reloadAll} flash={flash} />
+          <ImportTKBTab online={online} onImported={reloadAll} flash={flash} />
         )}
         {tab === "assign" && (
-          <AssignTab online={online} sessions={sessions} rooms={rooms} settings={settings} onReload={reloadAll} flash={flash} />
+          <AssignTab online={online} sessions={sessions} rooms={rooms} onReload={reloadAll} flash={flash} />
         )}
         {tab === "approve" && <ApproveTab online={online} onReload={reloadAll} flash={flash} />}
         {tab === "catalog" && <CatalogTab online={online} rooms={rooms} onReload={reloadAll} flash={flash} />}

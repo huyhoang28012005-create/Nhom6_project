@@ -149,37 +149,6 @@ export interface NotificationItem {
   created_at: string;
 }
 
-export interface AuditLogItem {
-  id: number;
-  actor_name: string;
-  actor_role: string;
-  action: string;
-  target: string;
-  old_value: string;
-  new_value: string;
-  reason: string;
-  created_at: string;
-}
-
-export interface SystemSettingsData {
-  semester_name: string;
-  first_closure_date: string;
-  final_closure_date: string;
-  enforce_closure: boolean;
-  today: string;
-  is_past_first_closure: boolean;
-  is_past_final_closure: boolean;
-  days_until_first_closure: number;
-  days_until_final_closure: number;
-  shifts: Array<{
-    shift_number: number;
-    shift_name: string;
-    period_range: string;
-    start_time: string;
-    end_time: string;
-  }>;
-}
-
 export interface StatsOverview {
   total_rooms: number;
   total_classes: number;

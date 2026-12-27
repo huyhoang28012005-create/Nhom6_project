@@ -36,7 +36,6 @@ from auth import (
     User,
     auth_router,
     require_role,
-    write_audit_log,
 )
 from database import Base, SessionLocal, engine, get_db, lock_row_for_update
 from excel_service import read_timetable_excel
@@ -49,7 +48,6 @@ from models import CourseClass, Notification, Room, RoomBooking, TimetableSessio
 from room_import_service import read_room_catalog_excel
 from ops_router import (
     WEEKDAY_LABELS,
-    check_final_closure,
     check_timetable_room_booking_conflict,
     ops_router,
     seed_demo_dataset,
@@ -394,14 +392,6 @@ async def import_room_catalog(
 
     try:
         db.add_all(new_rooms)
-        write_audit_log(
-            db,
-            current_user,
-            action="IMPORT_ROOMS",
-            target=file.filename,
-            new_value=f"Đã thêm {len(new_rooms)} phòng; bỏ qua {skipped_count} mã đã tồn tại",
-            reason=f"Sức chứa mặc định: {capacity} chỗ",
-        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -437,13 +427,6 @@ def create_room(
     db.add(room)
 
     try:
-        write_audit_log(
-            db,
-            current_user,
-            action="CREATE_ROOM",
-            target=room.room_code,
-            new_value=f"{room.building} · {room.capacity} chỗ · {room.room_type}",
-        )
         db.commit()
         db.refresh(room)
     except IntegrityError:
@@ -512,19 +495,10 @@ def update_room(
             ),
         )
 
-    old_info = f"{room.room_code} ({room.capacity} chỗ)"
     for field, value in room_data.model_dump().items():
         setattr(room, field, value)
 
     try:
-        write_audit_log(
-            db,
-            current_user,
-            action="UPDATE_ROOM",
-            target=room.room_code,
-            old_value=old_info,
-            new_value=f"{room.room_code} ({room.capacity} chỗ)",
-        )
         db.commit()
         db.refresh(room)
     except IntegrityError:
@@ -558,9 +532,7 @@ def delete_room(
             detail="Không thể xóa phòng học đang có lịch trong thời khóa biểu",
         )
 
-    code = room.room_code
     db.delete(room)
-    write_audit_log(db, current_user, action="DELETE_ROOM", target=code)
     db.commit()
 
     return {"message": "Đã xóa phòng học thành công"}
@@ -597,13 +569,6 @@ def create_class(
     db.add(course_class)
 
     try:
-        write_audit_log(
-            db,
-            current_user,
-            action="CREATE_CLASS",
-            target=course_class.class_code,
-            new_value=f"{course_class.course_name} ({course_class.student_count} SV)",
-        )
         db.commit()
         db.refresh(course_class)
     except IntegrityError:
@@ -650,13 +615,6 @@ def update_class(
             )
 
     try:
-        write_audit_log(
-            db,
-            current_user,
-            action="UPDATE_CLASS",
-            target=course_class.class_code,
-            new_value=f"{course_class.course_name} ({course_class.student_count} SV)",
-        )
         db.commit()
         db.refresh(course_class)
     except IntegrityError:
@@ -690,9 +648,7 @@ def delete_class(
             detail="Không thể xóa lớp học phần đang có thời khóa biểu",
         )
 
-    code = course_class.class_code
     db.delete(course_class)
-    write_audit_log(db, current_user, action="DELETE_CLASS", target=code)
     db.commit()
 
     return {"message": "Đã xóa lớp học phần thành công"}
@@ -735,8 +691,6 @@ def create_timetable_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    check_final_closure(db)
-
     course_class = db.query(CourseClass).filter(CourseClass.id == session_data.class_id).first()
     if course_class is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy lớp học phần")
@@ -754,13 +708,6 @@ def create_timetable_session(
     db.add(session)
 
     try:
-        write_audit_log(
-            db,
-            current_user,
-            action="CREATE_SESSION",
-            target=f"{course_class.class_code} ({WEEKDAY_LABELS.get(session_data.weekday, '')})",
-            new_value=room.room_code if room else "Chờ xếp phòng",
-        )
         db.commit()
         db.refresh(session)
     except IntegrityError:
@@ -780,8 +727,6 @@ def update_timetable_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    check_final_closure(db)
-
     session = db.query(TimetableSession).filter(TimetableSession.id == session_id).first()
     if session is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy buổi học")
@@ -809,28 +754,18 @@ def update_timetable_session(
         setattr(session, field, value)
 
     try:
-        if old_code != new_code:
-            write_audit_log(
-                db,
-                current_user,
-                action="MANUAL_ASSIGN_ROOM",
-                target=f"{course_class.class_code} (Session #{session.id})",
-                old_value=old_code,
-                new_value=new_code,
-                reason="Điều chỉnh phân phòng thủ công",
-            )
-            if new_room:
-                db.add(
-                    Notification(
-                        target_role=None,
-                        category="Đổi phòng",
-                        tone="b",
-                        message=(
-                            f"Lớp {course_class.course_name} ({course_class.class_code}) được cập nhật phòng: "
-                            f"{old_code} -> {new_code} ({WEEKDAY_LABELS.get(session.weekday, '')})."
-                        ),
-                    )
+        if old_code != new_code and new_room:
+            db.add(
+                Notification(
+                    target_role=None,
+                    category="Đổi phòng",
+                    tone="b",
+                    message=(
+                        f"Lớp {course_class.course_name} ({course_class.class_code}) được cập nhật phòng: "
+                        f"{old_code} -> {new_code} ({WEEKDAY_LABELS.get(session.weekday, '')})."
+                    ),
                 )
+            )
         db.commit()
         db.refresh(session)
     except IntegrityError:
@@ -846,14 +781,11 @@ def delete_timetable_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    check_final_closure(db)
-
     session = db.query(TimetableSession).filter(TimetableSession.id == session_id).first()
     if session is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy buổi học")
 
     db.delete(session)
-    write_audit_log(db, current_user, action="DELETE_SESSION", target=f"Session #{session_id}")
     db.commit()
     return {"message": "Đã xóa buổi học thành công"}
 
@@ -1077,13 +1009,6 @@ async def import_timetable_excel(
     db.add_all(sessions_to_create)
 
     try:
-        write_audit_log(
-            db,
-            current_user,
-            action="IMPORT_TIMETABLE",
-            target=file.filename,
-            new_value=f"Đã nhập {len(sessions_to_create)} buổi học",
-        )
         db.commit()
         for session in sessions_to_create:
             db.refresh(session)

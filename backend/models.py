@@ -143,19 +143,6 @@ class ShiftConfig(Base):
     end_time = Column(Time, nullable=False)
 
 
-class SystemSetting(Base):
-    """Cài đặt mốc thời hạn First Closure Date & Final Closure Date (ADM-04, BR-03)."""
-
-    __tablename__ = "system_settings"
-
-    id = Column(Integer, primary_key=True, index=True)
-    semester_name = Column(String(100), nullable=False, default="Học kỳ 1 · Năm học 2026–2027")
-    first_closure_date = Column(String(20), nullable=False, default="2026-12-15")
-    final_closure_date = Column(String(20), nullable=False, default="2026-12-31")
-    enforce_closure = Column(Boolean, nullable=False, default=True)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
-
-
 class RoomChangeRequest(Base):
     """Đơn xin đổi phòng học của giảng viên (LEC-03, LEC-04, OFF-07)."""
 
@@ -210,23 +197,6 @@ class IssueReport(Base):
     description = Column(Text, nullable=False)
     status = Column(String(30), nullable=False, default="RECEIVED")  # RECEIVED, IN_PROGRESS, RESOLVED
     created_at = Column(DateTime, default=utcnow)
-
-
-class AuditLog(Base):
-    """Nhật ký kiểm toán hệ thống bất biến (ADM-05, BR-04)."""
-
-    __tablename__ = "audit_logs"
-
-    id = Column(Integer, primary_key=True, index=True)
-    actor_id = Column(Integer, nullable=True)
-    actor_name = Column(String(100), nullable=False)
-    actor_role = Column(String(30), nullable=False)
-    action = Column(String(50), nullable=False, index=True)
-    target = Column(String(150), nullable=False)
-    old_value = Column(String(150), nullable=True)
-    new_value = Column(String(150), nullable=True)
-    reason = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=utcnow, index=True)
 
 
 class Notification(Base):
