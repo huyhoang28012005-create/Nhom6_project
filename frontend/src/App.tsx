@@ -379,7 +379,7 @@ function HomeView({
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           ["search", "Phòng trống", "search"],
-          ["swap", user.role === "LECTURER" ? "Xin đổi phòng" : "Đặt phòng nhóm", "book"],
+          ["swap", user.role === "LECTURER" ? "Đổi / Đặt phòng" : "Đặt phòng nhóm", "book"],
           ["warn", "Báo sự cố", "issue"],
           ["user", "Hồ sơ cá nhân", "profile"],
         ].map(([icon, label, page]) => (
@@ -609,6 +609,11 @@ function ScheduleView({
               onClick={() => {
                 setSearchCode(user.student_code || "");
                 setDisplayed(initialSessions);
+                setStudentMeta(
+                  user.role === "STUDENT"
+                    ? `${user.full_name} (MSSV: ${user.student_code || "Chưa cập nhật"})`
+                    : user.full_name,
+                );
               }}
             >
               Lịch của tôi
@@ -872,7 +877,7 @@ function SearchRoomsView({
                           disabled={!free}
                           onClick={() => onPickRoom(r, "book")}
                         >
-                          {userRole === "LECTURER" ? "Xin đổi tới" : "Đặt phòng"}
+                          {userRole === "LECTURER" ? "Đổi / Đặt" : "Đặt phòng"}
                         </Btn>
                       </div>
                     </div>
@@ -889,10 +894,12 @@ function SearchRoomsView({
 
 function RoomDetailView({
   room,
+  userRole,
   onBack,
   onBook,
 }: {
   room: RoomItem;
+  userRole: Role;
   onBack: () => void;
   onBook: () => void;
 }) {
@@ -929,7 +936,7 @@ function RoomDetailView({
               ))}
           </div>
           <Btn className="w-full" disabled={room.is_available === false} onClick={onBook}>
-            Chọn phòng này
+            {userRole === "LECTURER" ? "Xin đổi / Đặt phòng này" : "Đặt phòng này"}
           </Btn>
         </Card>
       </div>
@@ -973,7 +980,8 @@ function ActionFormView({
   onDone: () => void;
   showToast: (m: string) => void;
 }) {
-  // Chế độ Giảng viên: Gửi đơn xin đổi phòng dạy trực tuyến (LEC-03)
+  // Chế độ Giảng viên: có cả Xin đổi phòng dạy (LEC-03) và Đặt phòng dạy bù / họp
+  const [lecturerMode, setLecturerMode] = useState<"change" | "book">("change");
   const [sessionId, setSessionId] = useState<string>(sessions[0] ? String(sessions[0].id) : "");
   const [targetRoomId, setTargetRoomId] = useState<string>(preselectedRoom ? String(preselectedRoom.id) : "");
   const [reason, setReason] = useState("");
@@ -1059,7 +1067,11 @@ function ActionFormView({
           purpose: reason.trim(),
         }),
       });
-      showToast("Đã gửi yêu cầu đặt phòng học nhóm, chờ xét duyệt!");
+      showToast(
+        user.role === "LECTURER"
+          ? "Đã gửi yêu cầu đặt phòng dạy bù / họp, chờ xét duyệt!"
+          : "Đã gửi yêu cầu đặt phòng học nhóm, chờ xét duyệt!",
+      );
       onDone();
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : "Không thể đặt phòng");
@@ -1068,7 +1080,30 @@ function ActionFormView({
     }
   };
 
-  if (user.role === "LECTURER") {
+  const modeTabs = user.role === "LECTURER" && (
+    <div className="flex flex-wrap gap-1 rounded-xl bg-white p-1 shadow-sm w-fit">
+      <button
+        type="button"
+        onClick={() => { setLecturerMode("change"); setErr(""); }}
+        className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+          lecturerMode === "change" ? "bg-navy text-white" : "text-mute hover:bg-soft"
+        }`}
+      >
+        Xin đổi phòng dạy
+      </button>
+      <button
+        type="button"
+        onClick={() => { setLecturerMode("book"); setErr(""); }}
+        className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+          lecturerMode === "book" ? "bg-navy text-white" : "text-mute hover:bg-soft"
+        }`}
+      >
+        Đặt phòng dạy bù / họp
+      </button>
+    </div>
+  );
+
+  if (user.role === "LECTURER" && lecturerMode === "change") {
     const requestedRoom = suitableRooms.find((r) => String(r.id) === targetRoomId) || null;
     const progress = [
       Boolean(chosenSession),
@@ -1077,9 +1112,12 @@ function ActionFormView({
     ];
     return (
       <div className="space-y-5">
-        <div>
-          <h1 className="text-2xl font-bold sm:text-[28px]">Gửi đơn xin đổi phòng dạy trực tuyến (LEC-03)</h1>
-          <p className="text-xs text-mute">Hệ thống tự động gợi ý các phòng đủ sức chứa cho lớp học phần của bạn</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold sm:text-[28px]">Gửi đơn xin đổi phòng dạy trực tuyến (LEC-03)</h1>
+            <p className="text-xs text-mute">Hệ thống tự động gợi ý các phòng đủ sức chứa cho lớp học phần của bạn</p>
+          </div>
+          {modeTabs}
         </div>
         <div className="flex gap-2">
           {["1. Chọn buổi dạy", "2. Chọn phòng mới", "3. Nêu lý do & Gửi"].map((label, idx) => (
@@ -1187,9 +1225,18 @@ function ActionFormView({
   ];
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold sm:text-[28px]">Đặt phòng tự học / Thảo luận nhóm</h1>
-        <p className="text-xs text-mute">Gửi đề xuất đặt phòng học nhóm hoặc phòng đọc thư viện</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-[28px]">
+            {user.role === "LECTURER" ? "Đặt phòng dạy bù / Họp bộ môn" : "Đặt phòng tự học / Thảo luận nhóm"}
+          </h1>
+          <p className="text-xs text-mute">
+            {user.role === "LECTURER"
+              ? "Đăng ký phòng trống cho buổi dạy bù, hướng dẫn đồ án hoặc họp chuyên môn"
+              : "Gửi đề xuất đặt phòng học nhóm hoặc phòng đọc thư viện"}
+          </p>
+        </div>
+        {modeTabs}
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {["1. Chọn phòng", "2. Ngày & Ca", "3. Số người", "4. Mục đích & Gửi"].map((label, idx) => (
@@ -1242,13 +1289,23 @@ function ActionFormView({
                 {bookingRoom && <span className="text-xs text-mute">Tối đa {bookingRoom.capacity} người cho phòng này.</span>}
               </Field>
             </div>
-            <Field label="Mục đích học tập / họp nhóm (ít nhất 10 ký tự)">
+            <Field
+              label={
+                user.role === "LECTURER"
+                  ? "Mục đích dạy bù / họp chuyên môn (ít nhất 10 ký tự)"
+                  : "Mục đích học tập / họp nhóm (ít nhất 10 ký tự)"
+              }
+            >
               <textarea
                 rows={3}
                 className={`${inp} h-auto py-2`}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="VD: Thảo luận nhóm đồ án môn Cơ sở dữ liệu"
+                placeholder={
+                  user.role === "LECTURER"
+                    ? "VD: Dạy bù môn Cơ sở dữ liệu lớp INT2211-02"
+                    : "VD: Thảo luận nhóm đồ án môn Cơ sở dữ liệu"
+                }
               />
             </Field>
             {err && <p className="rounded-lg bg-red-50 p-2.5 text-xs font-semibold text-red-600">{err}</p>}
@@ -1454,7 +1511,9 @@ function HistoryView({
       )}
 
       <Card className="space-y-3">
-        <h2 className="text-lg font-semibold">Lịch sử đặt phòng học nhóm</h2>
+        <h2 className="text-lg font-semibold">
+          {user.role === "LECTURER" ? "Lịch sử đặt phòng dạy bù / họp" : "Lịch sử đặt phòng học nhóm"}
+        </h2>
         {filteredBookings.length === 0 ? (
           <Empty t="Không có lượt đặt phòng phù hợp" d="Yêu cầu đặt phòng của bạn sẽ hiển thị tại đây." />
         ) : (
@@ -2214,7 +2273,7 @@ export default function App() {
     ["home", "Trang chủ", "Home", "home"],
     ["schedule", user.role === "LECTURER" ? "Lịch dạy" : "Lịch học", "Schedule", "cal"],
     ["search", "Tìm phòng", "Available Rooms", "search"],
-    ["book", user.role === "LECTURER" ? "Xin đổi phòng" : "Đặt phòng", "Request", "swap"],
+    ["book", user.role === "LECTURER" ? "Đổi / Đặt phòng" : "Đặt phòng", "Request", "swap"],
     ["history", "Theo dõi đơn", "Requests", "hist"],
     ["notif", "Thông báo", "Alerts", "bell"],
     ["issue", "Báo sự cố", "Issues", "warn"],
@@ -2329,6 +2388,7 @@ export default function App() {
         {page === "detail" && selectedRoom && (
           <RoomDetailView
             room={selectedRoom}
+            userRole={user.role}
             onBack={() => setPage("search")}
             onBook={() => setPage("book")}
           />
