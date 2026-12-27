@@ -3,6 +3,11 @@ services:
     name: cams-nhom6-backend
     runtime: python
     rootDir: backend
+    plan: starter
+    disk:
+      name: cams-data
+      mountPath: /var/data
+      sizeGB: 1
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
@@ -10,8 +15,10 @@ services:
       - key: ENVIRONMENT
         value: production
       - key: AUTO_SEED
-        value: "true"
+        value: "false"
+      - key: DATABASE_URL
+        value: sqlite:////var/data/cams.db
       - key: SECRET_KEY
         generateValue: true
       - key: CORS_ORIGINS
-        value: https://cams-nhom6.vercel.app
+        value: https://nhom6-project.vercel.app

@@ -1,4 +1,6 @@
 # Logs
+frontend/test-results/
+frontend/playwright-report/
 logs
 *.log
 npm-debug.log*

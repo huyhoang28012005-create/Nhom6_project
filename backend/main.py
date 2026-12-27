@@ -50,7 +50,6 @@ from room_import_service import read_room_catalog_excel
 from ops_router import (
     WEEKDAY_LABELS,
     check_final_closure,
-    check_first_closure,
     check_timetable_room_booking_conflict,
     ops_router,
     seed_demo_dataset,
@@ -131,7 +130,8 @@ def _ensure_sqlite_migrations() -> None:
 
 _ensure_sqlite_migrations()
 
-if os.getenv("AUTO_SEED", "true").lower() != "false":
+is_local = os.getenv("ENVIRONMENT", "production").strip().lower() in {"development", "test"}
+if is_local and os.getenv("AUTO_SEED", "false").strip().lower() == "true":
     with SessionLocal() as _startup_db:
         seed_demo_dataset(_startup_db, reset=False)
 
@@ -145,14 +145,14 @@ app = FastAPI(
 # Cấu hình CORS hỗ trợ cả Local (Vite 5173 / Figma Make 8443) và Production (Vercel / Render)
 raw_origins = os.getenv(
     "CORS_ORIGINS",
-    "http://localhost:5173,http://localhost:8443,http://localhost:3000,https://cams-nhom6.vercel.app",
+    "http://localhost:5173,http://localhost:8443,http://localhost:3000" if is_local else "",
 )
 cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_origin_regex=r"https://.*\.(vercel\.app|figma\.site|onrender\.com)|http://(localhost|127\.0\.0\.1):\d+",
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+" if is_local else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -882,8 +882,6 @@ async def import_timetable_excel(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
-    check_first_closure(db)
-
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".csv")):
         raise HTTPException(
             status_code=400,
@@ -898,6 +896,7 @@ async def import_timetable_excel(
 
     result = read_teacher_timetable_excel(contents, filename=file.filename, db=db)
     if result is None:
+        # Giữ tương thích với file Excel/CSV theo template CAMS cũ.
         result = read_timetable_excel(contents, filename=file.filename)
 
     if result["errors"]:
@@ -962,6 +961,7 @@ async def import_timetable_excel(
 
         assert course_class is not None
         if row.get("_teacher_template"):
+            # Đồng bộ thông tin lớp học phần từ mẫu mới; metadata được lưu để Export không mất cột.
             course_class.course_name = row["course_name"]
             course_class.student_count = row["student_count"]
             if row.get("lecturer"):

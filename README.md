@@ -69,7 +69,7 @@ Chi tiết các ràng buộc và giới hạn của thuật toán được mô t
 
 ## 🧪 KIỂM THỬ VÀ CI
 
-GitHub Actions chạy backend pytest, frontend typecheck và production build khi push hoặc tạo pull request. Trong lần xác minh mã nguồn ngày **15/12/2026**, backend có **65 test pass**; frontend typecheck và build thành công. Pytest phát ra hai cảnh báo deprecation từ thư viện kiểm thử, không làm test thất bại.
+GitHub Actions chạy pytest, kiểm tra kiểu TypeScript, build production và kiểm thử giao diện bằng Playwright trên Chromium. Các bài kiểm thử giao diện giả lập phản hồi API để kiểm tra mất kết nối, lỗi máy chủ, chuyển tài khoản và tải dữ liệu quản trị.
 
 Kết quả trên là kiểm thử tự động trong môi trường local/CI, không thay thế kiểm thử UAT trên website đang triển khai. Khi nghiệm thu, nên lưu test case, kết quả thực tế, ảnh/log bằng chứng và lỗi phát hiện để truy vết theo yêu cầu.
 
@@ -116,6 +116,8 @@ python -m pytest -v
 Set-Location ..\frontend
 npm run typecheck
 npm run build
+npx playwright install chromium
+npm test
 ```
 
 ## 🔐 BIẾN MÔI TRƯỜNG
@@ -140,7 +142,9 @@ Nhóm hiện cung cấp frontend `https://nhom6-project.vercel.app` và backend 
 
 * **Render:** cấu hình backend từ [render.yaml](render.yaml), hoặc đặt Root Directory là `backend`, cài `requirements.txt` và chạy `uvicorn main:app --host 0.0.0.0 --port $PORT`. Health check là `/health`.
 * **Vercel:** đặt Root Directory là `frontend`, dùng cấu hình [vercel.json](frontend/vercel.json) và đặt `VITE_API_URL` thành URL Render; sau đó build/deploy lại frontend.
-* **Trước khi public:** dùng `SECRET_KEY` riêng; không để tài khoản demo với mật khẩu mặc định; đặt `AUTO_SEED` theo nhu cầu; cập nhật `CORS_ORIGINS` đúng domain frontend; xác nhận database có persistence. Trong cấu hình hiện tại của repository, `render.yaml` vẫn bật `AUTO_SEED` và origin CORS còn là domain cũ, nên cần rà lại trước lần deploy tiếp theo.
+* **Lưu trữ:** Blueprint dùng gói Starter và ổ đĩa 1 GB có tính phí, lưu SQLite tại `/var/data/cams.db`. Sao lưu và chuyển dữ liệu cũ vào ổ đĩa trước khi đổi đường dẫn trên dịch vụ đang sử dụng. Không chạy nhiều bản sao cùng ghi vào SQLite.
+* **Khởi tạo:** production không nạp dữ liệu mẫu. Sau khi dịch vụ tạo bảng lần đầu, nếu cơ sở dữ liệu trống, mở Render Shell tại thư mục backend và chạy `python bootstrap_admin.py`. Nhập mật khẩu hai lần, sau đó đăng nhập bằng `admin`. Lệnh không sửa tài khoản đã có.
+* **Trước khi public:** kiểm tra domain thực tế trong `CORS_ORIGINS`, dùng khóa bí mật riêng và vô hiệu hóa tài khoản mẫu cũ. Bản build frontend dùng cùng origin nếu không có `VITE_API_URL`; khi tách Vercel và Render phải đặt biến này.
 
 ---
 

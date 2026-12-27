@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   apiFetch,
   AUTH_SESSION_EXPIRED_EVENT,
   checkBackendAlive,
   clearAuthSession,
-  FALLBACK_ROOMS,
-  FALLBACK_SESSIONS,
   getStoredToken,
   saveAuthSession,
   type AuthUser,
@@ -70,6 +68,8 @@ function LoginScreen({
 
   // Tra cứu nhanh TKB theo MSSV công khai (STU-01)
   const [mssvQuery, setMssvQuery] = useState("");
+  const [lookupError, setLookupError] = useState("");
+  const lookupId = useRef(0);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupResult, setLookupResult] = useState<{
@@ -102,11 +102,12 @@ function LoginScreen({
     e.preventDefault();
     if (!mssvQuery.trim()) return;
     setLookupOpen(true);
+    const id = ++lookupId.current;
+    setLookupResult(null);
+    setLookupError("");
     if (!online) {
-      setLookupResult({
-        student: { student_code: mssvQuery.trim(), student_name: "Nguyễn Minh Anh", administrative_class: "K66-CNTT2" },
-        sessions: FALLBACK_SESSIONS,
-      });
+      setLookupLoading(false);
+      setLookupError("Chưa kết nối máy chủ. Hãy kết nối lại để tra cứu.");
       return;
     }
     setLookupLoading(true);
@@ -115,11 +116,11 @@ function LoginScreen({
         student: { student_code: string; student_name: string; administrative_class?: string } | null;
         sessions: EnrichedSession[];
       }>(`/api/lookup/timetable?student_code=${encodeURIComponent(mssvQuery.trim())}`);
-      setLookupResult(data);
+      if (id === lookupId.current) setLookupResult(data);
     } catch {
-      setLookupResult({ student: null, sessions: [] });
+      if (id === lookupId.current) setLookupError("Không thể tải lịch học. Vui lòng thử lại.");
     } finally {
-      setLookupLoading(false);
+      if (id === lookupId.current) setLookupLoading(false);
     }
   };
 
@@ -243,8 +244,10 @@ function LoginScreen({
 
               {lookupLoading ? (
                 <p className="py-6 text-center text-sm text-mute">Đang tra cứu dữ liệu...</p>
+              ) : lookupError ? (
+                <p role="alert" className="py-6 text-center text-red-700">{lookupError}</p>
               ) : !lookupResult || lookupResult.sessions.length === 0 ? (
-                <Empty t="Không tìm thấy lịch học cho MSSV này" d="Thử nhập MSSV mẫu: 21021234 hoặc SV001" />
+                <Empty t="Không tìm thấy lịch học cho MSSV này" d="Kiểm tra lại mã số sinh viên." />
               ) : (
                 <div className="space-y-2.5">
                   {lookupResult.sessions.map((s) => (
@@ -311,7 +314,7 @@ function HomeView({
         <div className="absolute inset-0 bg-gradient-to-r from-navy via-navy/85 to-brand/60" />
         <div className="relative p-6 text-white md:p-9">
           <p className="text-xs font-medium text-blue-100">
-            Học kỳ 1 · Năm học 2026–2027 · {user.role === "LECTURER" ? "Phân hệ Giảng viên" : `MSSV ${user.student_code || "21021234"}`}
+            {user.role === "LECTURER" ? "Phân hệ Giảng viên" : `MSSV ${user.student_code || "Chưa cập nhật"}`}
           </p>
           <h1 className="mt-1 text-2xl font-bold sm:text-[30px]">Xin chào, {user.full_name}</h1>
           <p className="mt-1 text-sm text-blue-100">
@@ -423,7 +426,7 @@ function ScheduleView({
   const [searchCode, setSearchCode] = useState(user.student_code || "");
   const [displayed, setDisplayed] = useState<EnrichedSession[]>(initialSessions);
   const [studentMeta, setStudentMeta] = useState<string>(
-    user.role === "STUDENT" ? `${user.full_name} (MSSV: ${user.student_code || "21021234"})` : user.full_name,
+    user.role === "STUDENT" ? `${user.full_name} (MSSV: ${user.student_code || "Chưa cập nhật"})` : user.full_name,
   );
 
   useEffect(() => {
@@ -448,7 +451,8 @@ function ScheduleView({
         setStudentMeta(`Kết quả lọc theo từ khóa "${searchCode.trim()}"`);
       }
     } catch {
-      // Ignore
+      setStudentMeta("Không thể tải lịch học. Vui lòng thử lại.");
+      setDisplayed([]);
     }
   };
 
@@ -611,22 +615,7 @@ function SearchRoomsView({
     return () => controller.abort();
   }, [online, lookupWeekday, useSpecificDate, useDate, shift, building, minCap, roomType, onlyFree, q, retry]);
 
-  const filtered = online
-    ? rooms
-    : FALLBACK_ROOMS.map((room) => {
-        const sessions = FALLBACK_SESSIONS.filter((s) => s.room_id === room.id && s.weekday === lookupWeekday);
-        const occupying = sessions.find((s) => s.shift === shift);
-        return { ...room, is_available: !occupying, occupying_class: occupying?.class_code,
-          busy_shifts: sessions.flatMap((s) => s.shift === null ? [] : [s.shift]),
-          availability_date: useSpecificDate ? useDate : undefined,
-          availability_shift: shift };
-      }).filter((room) =>
-        room.capacity >= minCap &&
-        (building === "Tất cả" || room.building === building) &&
-        (roomType === "Tất cả" || room.room_type === roomType) &&
-        (!onlyFree || room.is_available) &&
-        `${room.room_code} ${room.building}`.toLowerCase().includes(q.trim().toLowerCase())
-      );
+  const filtered = online ? rooms : [];
 
   return (
     <div className="space-y-5">
@@ -878,8 +867,7 @@ function ActionFormView({
       return;
     }
     if (!online) {
-      showToast("[Preview] Đã gửi đơn xin đổi phòng");
-      onDone();
+      showToast("Chưa kết nối máy chủ. Chưa gửi được yêu cầu.");
       return;
     }
     setBusy(true);
@@ -919,8 +907,7 @@ function ActionFormView({
       return;
     }
     if (!online) {
-      showToast("[Preview] Đã gửi yêu cầu mượn phòng");
-      onDone();
+      showToast("Chưa kết nối máy chủ. Chưa gửi được yêu cầu.");
       return;
     }
     setBusy(true);
@@ -1200,14 +1187,18 @@ function IssueView({
   const sendIssue = async () => {
     if (desc.trim().length < 10) return;
     if (!online) {
-      showToast("[Preview] Đã ghi nhận báo cáo sự cố");
-      setDesc("");
+      showToast("Chưa kết nối máy chủ. Chưa gửi được yêu cầu.");
       return;
     }
-    await apiFetch("/api/issues", {
-      method: "POST",
-      body: JSON.stringify({ room_name: roomName, issue_type: issueType, description: desc.trim() }),
-    });
+    try {
+      await apiFetch("/api/issues", {
+        method: "POST",
+        body: JSON.stringify({ room_name: roomName, issue_type: issueType, description: desc.trim() }),
+      });
+    } catch {
+      showToast("Không thể gửi báo cáo. Vui lòng thử lại.");
+      return;
+    }
     setDesc("");
     load();
     showToast("Đã gửi báo cáo sự cố thành công");
@@ -1274,18 +1265,11 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState("");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [page, setPage] = useState("home");
-  const [rooms, setRooms] = useState<RoomItem[]>(FALLBACK_ROOMS);
-  const [mySessions, setMySessions] = useState<EnrichedSession[]>(FALLBACK_SESSIONS);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([
-    {
-      id: 1,
-      category: "Đổi phòng",
-      tone: "b",
-      message: "Cơ sở dữ liệu (INT2211-02) học tại B1-204 Thứ 2 Ca 1.",
-      is_unread: true,
-      created_at: "Hôm nay",
-    },
-  ]);
+  const [rooms, setRooms] = useState<RoomItem[]>([]);
+  const [mySessions, setMySessions] = useState<EnrichedSession[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [personalState, setPersonalState] = useState<"loading" | "ready" | "error">("loading");
+  const [retryPersonal, setRetryPersonal] = useState(0);
   const [selectedRoom, setSelectedRoom] = useState<RoomItem | null>(null);
   const [toast, setToast] = useState("");
 
@@ -1365,7 +1349,14 @@ export default function App() {
 
   // Nạp dữ liệu cá nhân hóa cho Sinh viên / Giảng viên
   useEffect(() => {
+    setRooms([]);
+    setMySessions([]);
+    setNotifications([]);
+    setSelectedRoom(null);
+    setToast("");
+    setPersonalState("loading");
     if (!online || !user || user.role === "ADMIN" || user.role === "OFFICER") return;
+    let active = true;
     const ttUrl =
       user.role === "STUDENT" && user.student_code
         ? `/api/lookup/timetable?student_code=${encodeURIComponent(user.student_code)}`
@@ -1373,16 +1364,21 @@ export default function App() {
 
     Promise.all([
       apiFetch<RoomItem[]>("/api/rooms"),
-      apiFetch<{ sessions: EnrichedSession[] }>(ttUrl),
+      user.role === "STUDENT" && !user.student_code
+        ? Promise.resolve({ sessions: [] })
+        : apiFetch<{ sessions: EnrichedSession[] }>(ttUrl),
       apiFetch<NotificationItem[]>("/api/notifications"),
     ])
       .then(([rm, tt, nf]) => {
+        if (!active) return;
         setRooms(rm);
         setMySessions(tt.sessions);
-        if (nf.length > 0) setNotifications(nf);
+        setNotifications(nf);
+        setPersonalState("ready");
       })
-      .catch(() => {});
-  }, [online, user]);
+      .catch(() => { if (active) setPersonalState("error"); });
+    return () => { active = false; };
+  }, [online, user, retryPersonal]);
 
   const handleLogout = () => {
     clearAuthSession();
@@ -1470,7 +1466,7 @@ export default function App() {
 
       <header className="sticky top-0 z-20 flex items-center gap-3 bg-white/90 px-4 py-3 backdrop-blur lg:px-8">
         <Chip t={user.role === "LECTURER" ? "b" : "g"}>
-          {user.role === "LECTURER" ? "Giảng viên" : `SV · ${user.student_code || "21021234"}`}
+          {user.role === "LECTURER" ? "Giảng viên" : `SV · ${user.student_code || "Chưa cập nhật"}`}
         </Chip>
         <Chip t={online ? "g" : "y"}>{online ? "Live API" : "Figma Preview"}</Chip>
         <button
@@ -1489,6 +1485,10 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-[1180px] p-4 pb-28 lg:p-8">
+        {personalState === "loading" ? <p role="status">Đang tải dữ liệu...</p>
+          : personalState === "error" ? (
+            <div role="alert">Không thể tải dữ liệu cá nhân. <Btn onClick={() => setRetryPersonal(n => n + 1)}>Thử lại</Btn></div>
+          ) : <>
         {page === "home" && (
           <HomeView user={user} sessions={mySessions} notifications={notifications} go={setPage} />
         )}
@@ -1533,9 +1533,12 @@ export default function App() {
                   v="s"
                   className="!h-9 !text-xs"
                   onClick={() => {
-                    apiFetch("/api/notifications/read-all", { method: "POST" }).then(() =>
-                      setNotifications((prev) => prev.map((x) => ({ ...x, is_unread: false }))),
-                    );
+                    const token = getStoredToken();
+                    apiFetch("/api/notifications/read-all", { method: "POST" }).then(() => {
+                      if (token === getStoredToken()) setNotifications(prev => prev.map(x => ({ ...x, is_unread: false })));
+                    }).catch(() => {
+                      if (token === getStoredToken()) showToast("Không thể cập nhật thông báo.");
+                    });
                   }}
                 >
                   Đánh dấu đã đọc hết
@@ -1543,6 +1546,7 @@ export default function App() {
               )}
             </div>
             <Card className="space-y-3">
+              {!notifications.length && <p>Chưa có thông báo.</p>}
               {notifications.map((n) => (
                 <div key={n.id} className={`rounded-xl p-3.5 text-sm ${n.is_unread ? "bg-blue-50" : "bg-soft/40"}`}>
                   <div className="flex items-center justify-between">
@@ -1590,6 +1594,7 @@ export default function App() {
             </Card>
           </div>
         )}
+        </>}
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white lg:hidden">
