@@ -190,6 +190,17 @@ class PasswordResetRequest(BaseModel):
     new_password: str = Field(min_length=3, max_length=100)
 
 
+class SelfProfileUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    email: Optional[str] = None
+    department: Optional[str] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=3, max_length=100)
+
+
 class UserResponse(BaseModel):
     id: int
     username: str
@@ -479,6 +490,48 @@ def register_student_account(body: RegisterRequest, db: Session = Depends(get_db
 @auth_router.get("/me", response_model=UserResponse, summary="Lấy thông tin người dùng hiện tại")
 def get_my_profile(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+@auth_router.put("/me", response_model=UserResponse, summary="Cập nhật hồ sơ cá nhân")
+def update_my_profile(
+    body: SelfProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if body.full_name is not None:
+        cleaned_name = body.full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=422, detail="Họ và tên không được để trống")
+        current_user.full_name = cleaned_name
+
+    if body.email is not None:
+        email = _normalize_identity(body.email)
+        _ensure_unique_identity_fields(db, email, None, exclude_user_id=current_user.id)
+        current_user.email = email
+
+    if body.department is not None:
+        current_user.department = body.department.strip() or None
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email đã được sử dụng bởi tài khoản khác")
+    db.refresh(current_user)
+    return current_user
+
+
+@auth_router.post("/change-password", summary="Đổi mật khẩu cá nhân")
+def change_my_password(
+    body: ChangePasswordRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not verify_password(body.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không chính xác")
+    current_user.hashed_password = hash_password(body.new_password)
+    db.commit()
+    return {"message": "Đã cập nhật mật khẩu thành công"}
 
 
 @auth_router.get("/users", response_model=List[UserResponse], summary="Danh sách tài khoản (Admin & Officer)")

@@ -43,6 +43,16 @@ const isoWeekday = (value: string) => {
   const [year, month, day] = value.split("-").map(Number);
   return ((new Date(year, month - 1, day).getDay() + 6) % 7) + 1;
 };
+const getInitials = (name: string) => {
+  const cleaned = name
+    .replace(/^(PGS\.?|GS\.?|TS\.?|ThS\.?|KS\.?|CN\.?)\s+/i, "")
+    .replace(/^(PGS\.?|GS\.?|TS\.?|ThS\.?|KS\.?|CN\.?)\s+/i, "")
+    .trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "U";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
 
 const inpL =
   "h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none transition focus:border-[#B08D57] focus:ring-2 focus:ring-[#B08D57]/25";
@@ -288,6 +298,10 @@ function HomeView({
   go: (p: string) => void;
 }) {
   const roomChangeAlerts = notifications.filter((n) => n.category.includes("Đổi phòng") || n.category.includes("Xếp phòng"));
+  const assignedCount = sessions.filter((s) => s.room_code).length;
+  const unassignedCount = sessions.length - assignedCount;
+  const unreadCount = notifications.filter((n) => n.is_unread).length;
+  const todayWd = isoWeekday(localToday());
 
   return (
     <div className="space-y-6">
@@ -314,12 +328,14 @@ function HomeView({
         <div className="absolute inset-0 bg-gradient-to-r from-navy via-navy/85 to-brand/60" />
         <div className="relative p-6 text-white md:p-9">
           <p className="text-xs font-medium text-blue-100">
-            {user.role === "LECTURER" ? "Phân hệ Giảng viên" : `MSSV ${user.student_code || "Chưa cập nhật"}`}
+            {user.role === "LECTURER"
+              ? `Cổng Giảng viên · ${user.department || "ĐHQG"}`
+              : `MSSV ${user.student_code || "Chưa cập nhật"}${user.department ? ` · ${user.department}` : ""}`}
           </p>
           <h1 className="mt-1 text-2xl font-bold sm:text-[30px]">Xin chào, {user.full_name}</h1>
           <p className="mt-1 text-sm text-blue-100">
             Bạn hiện có <b>{sessions.length}</b> buổi {user.role === "LECTURER" ? "giảng dạy" : "học tập"} trong tuần (
-            {sessions.filter((s) => s.room_code).length} buổi đã có phòng học).
+            {assignedCount} buổi đã có phòng học).
           </p>
           <div className="mt-5 flex flex-wrap gap-2">
             <Btn className="!bg-amber !text-ink hover:!bg-amber/90" onClick={() => go("search")}>
@@ -333,12 +349,33 @@ function HomeView({
         </div>
       </div>
 
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">
+            {user.role === "LECTURER" ? "Buổi dạy / tuần" : "Buổi học / tuần"}
+          </p>
+          <p className="mt-1 text-2xl font-bold text-navy">{sessions.length}</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Đã có phòng</p>
+          <p className="mt-1 text-2xl font-bold text-green-700">{assignedCount}</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Chờ xếp phòng</p>
+          <p className="mt-1 text-2xl font-bold text-amber-600">{unassignedCount}</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Thông báo chưa đọc</p>
+          <p className="mt-1 text-2xl font-bold text-brand">{unreadCount}</p>
+        </Card>
+      </div>
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           ["search", "Phòng trống", "search"],
           ["swap", user.role === "LECTURER" ? "Xin đổi phòng" : "Mượn phòng nhóm", "book"],
           ["warn", "Báo sự cố", "issue"],
-          ["hist", "Theo dõi đơn", "history"],
+          ["user", "Hồ sơ cá nhân", "profile"],
         ].map(([icon, label, page]) => (
           <button
             key={page}
@@ -368,11 +405,19 @@ function HomeView({
           ) : (
             <div className="space-y-3">
               {sessions.slice(0, 5).map((s) => (
-                <div key={s.id} className="flex flex-col gap-1 rounded-xl border-l-4 border-brand bg-blue-50/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div
+                  key={s.id}
+                  className={`flex flex-col gap-1 rounded-xl border-l-4 p-3 sm:flex-row sm:items-center sm:justify-between ${
+                    s.weekday === todayWd ? "border-amber bg-amber-50/60" : "border-brand bg-blue-50/50"
+                  }`}
+                >
                   <div>
-                    <b className="text-navy">
-                      {s.course_name} <span className="text-xs font-normal text-mute">({s.class_code})</span>
-                    </b>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <b className="text-navy">
+                        {s.course_name} <span className="text-xs font-normal text-mute">({s.class_code})</span>
+                      </b>
+                      {s.weekday === todayWd && <Chip t="y">Hôm nay</Chip>}
+                    </div>
                     <p className="text-xs text-mute">
                       {s.weekday_label} · {s.shift_label} ({s.time_range}) · GV: {s.lecturer}
                     </p>
@@ -400,12 +445,19 @@ function HomeView({
               Tất cả
             </Btn>
           </div>
-          {notifications.slice(0, 4).map((n) => (
-            <div key={n.id} className={`rounded-xl p-3 text-xs ${n.is_unread ? "bg-blue-50" : "bg-soft/60"}`}>
-              <Chip t={n.tone}>{n.category}</Chip>
-              <p className="mt-1.5 text-ink">{n.message}</p>
-            </div>
-          ))}
+          {notifications.length === 0 ? (
+            <Empty t="Chưa có thông báo" d="Mọi biến động phòng học và kết quả duyệt sẽ hiện tại đây." />
+          ) : (
+            notifications.slice(0, 4).map((n) => (
+              <div key={n.id} className={`rounded-xl p-3 text-xs ${n.is_unread ? "border border-brand/20 bg-blue-50" : "bg-soft/60"}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <Chip t={n.tone}>{n.category}</Chip>
+                  {n.is_unread && <span className="size-2 rounded-full bg-brand" />}
+                </div>
+                <p className="mt-1.5 text-ink">{n.message}</p>
+              </div>
+            ))
+          )}
         </Card>
       </div>
     </div>
@@ -480,7 +532,7 @@ function ScheduleView({
       </div>
 
       {/* Thanh tra cứu theo MSSV / Mã lớp / Tên môn / Giảng viên */}
-      <Card className="!p-4">
+      <Card className="!p-4 space-y-3">
         <form onSubmit={handleLookup} className="flex flex-col gap-2 sm:flex-row">
           <input
             className={`${inp} flex-1`}
@@ -504,6 +556,13 @@ function ScheduleView({
             </Btn>
           </div>
         </form>
+        {displayed.length > 0 && (
+          <div className="flex flex-wrap gap-2 text-xs">
+            <Chip t="b">Tổng: {displayed.length} buổi</Chip>
+            <Chip t="g">Đã có phòng: {displayed.filter((s) => s.room_code).length}</Chip>
+            <Chip t="y">Chờ xếp phòng: {displayed.filter((s) => !s.room_code).length}</Chip>
+          </div>
+        )}
       </Card>
 
       {displayed.length === 0 ? (
@@ -515,9 +574,19 @@ function ScheduleView({
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           {DAYS.map((d) => {
             const dayItems = displayed.filter((s) => s.weekday === d.v);
+            const isToday = isoWeekday(localToday()) === d.v;
             return (
-              <Card key={d.v} className="!p-3.5 space-y-2.5">
-                <div className="rounded-lg bg-soft py-1.5 text-center text-sm font-bold text-navy">{d.l}</div>
+              <Card key={d.v} className={`!p-3.5 space-y-2.5 ${isToday ? "ring-2 ring-brand/40" : ""}`}>
+                <div
+                  className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                    isToday ? "bg-navy text-white" : "bg-soft text-navy"
+                  }`}
+                >
+                  <span>{d.l}{isToday ? " · Nay" : ""}</span>
+                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${isToday ? "bg-white/20 text-white" : "bg-white text-mute"}`}>
+                    {dayItems.length}
+                  </span>
+                </div>
                 {dayItems.length === 0 ? (
                   <p className="py-4 text-center text-xs text-mute">Không có lịch</p>
                 ) : (
@@ -1050,14 +1119,17 @@ function ActionFormView({
 function HistoryView({
   online,
   user,
+  onCreateNew,
   showToast,
 }: {
   online: boolean;
   user: AuthUser;
+  onCreateNew: () => void;
   showToast: (m: string) => void;
 }) {
   const [changeReqs, setChangeReqs] = useState<ChangeRequestItem[]>([]);
   const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [filter, setFilter] = useState<"ALL" | "PENDING" | "APPROVED" | "OTHER">("ALL");
 
   const load = async () => {
     if (!online) return;
@@ -1093,68 +1165,560 @@ function HistoryView({
     }
   };
 
-  const mapTone: Record<string, { t: string; l: string }> = {
-    PENDING: { t: "y", l: "Chờ duyệt" },
-    APPROVED: { t: "g", l: "Đã duyệt" },
-    REJECTED: { t: "r", l: "Bị từ chối" },
-    CANCELLED: { t: "x", l: "Đã hủy" },
+  const mapTone: Record<string, { t: string; l: string; border: string }> = {
+    PENDING: { t: "y", l: "Chờ duyệt", border: "border-amber" },
+    APPROVED: { t: "g", l: "Đã duyệt", border: "border-green-500" },
+    REJECTED: { t: "r", l: "Bị từ chối", border: "border-red-500" },
+    CANCELLED: { t: "x", l: "Đã hủy", border: "border-slate-300" },
   };
+
+  const matchStatus = (st: string) => {
+    if (filter === "ALL") return true;
+    if (filter === "OTHER") return st === "REJECTED" || st === "CANCELLED";
+    return st === filter;
+  };
+
+  const allStatuses = [
+    ...(user.role === "LECTURER" ? changeReqs.map((r) => r.status) : []),
+    ...bookings.map((b) => b.status),
+  ];
+  const filteredChanges = changeReqs.filter((r) => matchStatus(r.status));
+  const filteredBookings = bookings.filter((b) => matchStatus(b.status));
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold sm:text-[28px]">Theo dõi tiến độ đơn yêu cầu (LEC-04)</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-[28px]">Theo dõi tiến độ đơn yêu cầu (LEC-04)</h1>
+          <p className="text-xs text-mute">Xem trạng thái xử lý đơn đổi phòng và yêu cầu mượn phòng của bạn</p>
+        </div>
+        <Btn onClick={onCreateNew}>
+          <I n="plus" s={16} />
+          {user.role === "LECTURER" ? "Tạo đơn đổi phòng" : "Mượn phòng mới"}
+        </Btn>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Tổng đơn</p>
+          <p className="mt-1 text-2xl font-bold text-navy">{allStatuses.length}</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Chờ duyệt</p>
+          <p className="mt-1 text-2xl font-bold text-amber-600">{allStatuses.filter((s) => s === "PENDING").length}</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Đã duyệt</p>
+          <p className="mt-1 text-2xl font-bold text-green-700">{allStatuses.filter((s) => s === "APPROVED").length}</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Từ chối / Đã hủy</p>
+          <p className="mt-1 text-2xl font-bold text-slate-600">
+            {allStatuses.filter((s) => s === "REJECTED" || s === "CANCELLED").length}
+          </p>
+        </Card>
+      </div>
+
+      <div className="flex flex-wrap gap-1 rounded-xl bg-white p-1 shadow-sm w-fit">
+        {([
+          ["ALL", "Tất cả"],
+          ["PENDING", "Chờ duyệt"],
+          ["APPROVED", "Đã duyệt"],
+          ["OTHER", "Từ chối / Đã hủy"],
+        ] as const).map(([k, l]) => (
+          <button
+            key={k}
+            onClick={() => setFilter(k)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              filter === k ? "bg-navy text-white" : "text-mute hover:bg-soft"
+            }`}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
 
       {user.role === "LECTURER" && (
         <Card className="space-y-3">
           <h2 className="text-lg font-semibold">Đơn xin đổi phòng giảng dạy</h2>
-          {changeReqs.length === 0 ? (
-            <Empty t="Chưa có đơn xin đổi phòng" d="Các đơn của bạn sẽ cập nhật trạng thái trực tuyến tại đây." />
+          {filteredChanges.length === 0 ? (
+            <Empty t="Không có đơn xin đổi phòng phù hợp" d="Các đơn của bạn sẽ cập nhật trạng thái trực tuyến tại đây." />
           ) : (
-            changeReqs.map((r) => (
-              <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 py-3 last:border-0">
-                <div>
-                  <b className="text-navy">
-                    {r.class_code} ({r.weekday_label} · {r.time_range})
-                  </b>
-                  <p className="text-xs text-mute">
-                    Phòng {r.old_room_code} → <b>{r.requested_room_code}</b> · Lý do: {r.reason}
-                  </p>
-                  {r.reject_reason && (
-                    <p className="mt-1 text-xs font-semibold text-red-600">Phản hồi từ Phòng Đào tạo: {r.reject_reason}</p>
-                  )}
+            <div className="space-y-2.5">
+              {filteredChanges.map((r) => (
+                <div
+                  key={r.id}
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border-l-4 bg-soft/50 p-3.5 ${mapTone[r.status]?.border || "border-slate-300"}`}
+                >
+                  <div>
+                    <b className="text-navy">
+                      {r.class_code} ({r.weekday_label} · {r.time_range})
+                    </b>
+                    <p className="text-xs text-mute">
+                      Phòng {r.old_room_code} → <b>{r.requested_room_code}</b> · Lý do: {r.reason}
+                    </p>
+                    {r.reject_reason && (
+                      <p className="mt-1 text-xs font-semibold text-red-600">Phản hồi từ Phòng Đào tạo: {r.reject_reason}</p>
+                    )}
+                  </div>
+                  <Chip t={mapTone[r.status]?.t || "x"}>{mapTone[r.status]?.l || r.status}</Chip>
                 </div>
-                <Chip t={mapTone[r.status]?.t || "x"}>{mapTone[r.status]?.l || r.status}</Chip>
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </Card>
       )}
 
       <Card className="space-y-3">
         <h2 className="text-lg font-semibold">Lịch sử mượn phòng học nhóm</h2>
-        {bookings.length === 0 ? (
-          <Empty t="Chưa có lượt mượn phòng nào" d="Yêu cầu mượn phòng của bạn sẽ hiển thị tại đây." />
+        {filteredBookings.length === 0 ? (
+          <Empty t="Không có lượt mượn phòng phù hợp" d="Yêu cầu mượn phòng của bạn sẽ hiển thị tại đây." />
         ) : (
-          bookings.map((b) => (
-            <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 py-3 last:border-0">
-              <div>
-                <b>{b.room_label}</b>
-                <p className="text-xs text-mute">
-                  {b.use_date} · {b.shift_label} ({b.attendee_count} người) — {b.purpose}
-                </p>
+          <div className="space-y-2.5">
+            {filteredBookings.map((b) => (
+              <div
+                key={b.id}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border-l-4 bg-soft/50 p-3.5 ${mapTone[b.status]?.border || "border-slate-300"}`}
+              >
+                <div>
+                  <b className="text-navy">{b.room_label}</b>
+                  <p className="text-xs text-mute">
+                    {b.use_date} · {b.shift_label} ({b.attendee_count} người) — {b.purpose}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Chip t={mapTone[b.status]?.t || "x"}>{mapTone[b.status]?.l || b.status}</Chip>
+                  {b.status === "PENDING" && (
+                    <Btn v="g" className="!h-8 !px-3 !text-xs !text-red-600" loading={cancellingId === b.id} disabled={cancellingId !== null} onClick={() => cancelBk(b.id)}>
+                      Hủy
+                    </Btn>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Chip t={mapTone[b.status]?.t || "x"}>{mapTone[b.status]?.l || b.status}</Chip>
-                {b.status === "PENDING" && (
-                  <Btn v="g" className="!h-8 !px-3 !text-xs !text-red-600" loading={cancellingId === b.id} disabled={cancellingId !== null} onClick={() => cancelBk(b.id)}>
-                    Hủy
-                  </Btn>
-                )}
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function NotificationsView({
+  online,
+  notifications,
+  onMarkAllRead,
+}: {
+  online: boolean;
+  notifications: NotificationItem[];
+  onMarkAllRead: () => void;
+}) {
+  const [filter, setFilter] = useState<"ALL" | "UNREAD" | "ROOM" | "REVIEW">("ALL");
+  const unreadCount = notifications.filter((n) => n.is_unread).length;
+  const visible = notifications.filter((n) => {
+    if (filter === "UNREAD") return n.is_unread;
+    if (filter === "ROOM") return n.category.includes("Đổi phòng") || n.category.includes("Xếp phòng");
+    if (filter === "REVIEW") return n.category.includes("duyệt");
+    return true;
+  });
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-[28px]">Thông báo biến động phòng & Phê duyệt</h1>
+          <p className="text-xs text-mute">
+            {unreadCount > 0 ? `Bạn có ${unreadCount} thông báo chưa đọc` : "Bạn đã đọc tất cả thông báo"}
+          </p>
+        </div>
+        {online && unreadCount > 0 && (
+          <Btn v="s" className="!h-9 !text-xs" onClick={onMarkAllRead}>
+            <I n="check" s={15} />
+            Đánh dấu đã đọc hết
+          </Btn>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-1 rounded-xl bg-white p-1 shadow-sm w-fit">
+        {([
+          ["ALL", `Tất cả (${notifications.length})`],
+          ["UNREAD", `Chưa đọc (${unreadCount})`],
+          ["ROOM", "Đổi / Xếp phòng"],
+          ["REVIEW", "Kết quả duyệt"],
+        ] as const).map(([k, l]) => (
+          <button
+            key={k}
+            onClick={() => setFilter(k)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              filter === k ? "bg-navy text-white" : "text-mute hover:bg-soft"
+            }`}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+
+      <Card className="space-y-3">
+        {visible.length === 0 ? (
+          <Empty t="Không có thông báo" d="Chưa có thông báo nào phù hợp với bộ lọc hiện tại." />
+        ) : (
+          visible.map((n) => (
+            <div
+              key={n.id}
+              className={`rounded-xl border-l-4 p-3.5 text-sm ${
+                n.is_unread ? "border-brand bg-blue-50" : "border-slate-200 bg-soft/40"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Chip t={n.tone}>{n.category}</Chip>
+                  {n.is_unread && <span className="size-2 rounded-full bg-brand" />}
+                </div>
+                <span className="text-xs text-mute">{n.created_at}</span>
               </div>
+              <p className="mt-1.5">{n.message}</p>
             </div>
           ))
         )}
       </Card>
+    </div>
+  );
+}
+
+function ProfileView({
+  online,
+  user,
+  sessions,
+  notifications,
+  go,
+  onUserUpdated,
+  onLogout,
+  showToast,
+}: {
+  online: boolean;
+  user: AuthUser;
+  sessions: EnrichedSession[];
+  notifications: NotificationItem[];
+  go: (p: string) => void;
+  onUserUpdated: (u: AuthUser) => void;
+  onLogout: () => void;
+  showToast: (m: string) => void;
+}) {
+  const [fullName, setFullName] = useState(user.full_name);
+  const [email, setEmail] = useState(user.email || "");
+  const [department, setDepartment] = useState(user.department || "");
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileErr, setProfileErr] = useState("");
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [pwErr, setPwErr] = useState("");
+
+  const [pendingCount, setPendingCount] = useState(0);
+  const [issueCount, setIssueCount] = useState(0);
+
+  useEffect(() => {
+    setFullName(user.full_name);
+    setEmail(user.email || "");
+    setDepartment(user.department || "");
+  }, [user]);
+
+  useEffect(() => {
+    if (!online) return;
+    let active = true;
+    Promise.all([
+      apiFetch<ChangeRequestItem[]>("/api/change-requests").catch(() => []),
+      apiFetch<BookingItem[]>("/api/bookings").catch(() => []),
+      apiFetch<IssueItem[]>("/api/issues").catch(() => []),
+    ]).then(([cr, bk, iss]) => {
+      if (!active) return;
+      const pending =
+        (user.role === "LECTURER" ? cr.filter((x) => x.status === "PENDING").length : 0) +
+        bk.filter((x) => x.status === "PENDING").length;
+      setPendingCount(pending);
+      setIssueCount(iss.length);
+    });
+    return () => {
+      active = false;
+    };
+  }, [online, user.role]);
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileErr("");
+    if (!fullName.trim()) {
+      setProfileErr("Họ và tên không được để trống.");
+      return;
+    }
+    if (!online) {
+      showToast("Chưa kết nối máy chủ. Chưa thể lưu hồ sơ.");
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const updated = await apiFetch<AuthUser>("/api/auth/me", {
+        method: "PUT",
+        body: JSON.stringify({
+          full_name: fullName.trim(),
+          email: email.trim(),
+          department: department.trim(),
+        }),
+      });
+      onUserUpdated(updated);
+      showToast("Đã cập nhật thông tin hồ sơ cá nhân");
+    } catch (err) {
+      setProfileErr(err instanceof Error ? err.message : "Không thể cập nhật hồ sơ");
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwErr("");
+    if (newPassword.length < 3) {
+      setPwErr("Mật khẩu mới phải có ít nhất 3 ký tự.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwErr("Xác nhận mật khẩu mới chưa khớp.");
+      return;
+    }
+    if (!online) {
+      showToast("Chưa kết nối máy chủ. Chưa thể đổi mật khẩu.");
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await apiFetch("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      showToast("Đã đổi mật khẩu thành công");
+    } catch (err) {
+      setPwErr(err instanceof Error ? err.message : "Đổi mật khẩu thất bại");
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const assignedCount = sessions.filter((s) => s.room_code).length;
+  const unreadCount = notifications.filter((n) => n.is_unread).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-[28px]">Hồ sơ tài khoản</h1>
+          <p className="text-xs text-mute">
+            Quản lý thông tin cá nhân, bảo mật tài khoản và theo dõi nhanh hoạt động của bạn
+          </p>
+        </div>
+        <Btn v="s" className="!border-red-200 !text-red-600 hover:!bg-red-50" onClick={onLogout}>
+          <I n="out" s={17} />
+          Đăng xuất
+        </Btn>
+      </div>
+
+      {/* Hero Profile Banner */}
+      <div className="relative overflow-hidden rounded-2xl shadow-[0_4px_20px_rgba(30,58,138,.12)]">
+        <Photo src={IMG.campus} c="absolute inset-0 size-full" />
+        <div className="absolute inset-0 bg-gradient-to-r from-navy via-navy/90 to-brand/70" />
+        <div className="relative flex flex-col gap-5 p-6 text-white sm:flex-row sm:items-center md:p-8">
+          <div className="grid size-20 shrink-0 place-items-center rounded-2xl bg-amber text-2xl font-bold text-ink ring-4 ring-white/25">
+            {getInitials(user.full_name)}
+          </div>
+          <div className="flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-2xl font-bold">{user.full_name}</h2>
+              <span className="rounded-full bg-white/20 px-3 py-0.5 text-xs font-semibold backdrop-blur">
+                {user.role === "LECTURER" ? "Giảng viên" : "Sinh viên"}
+              </span>
+              <span className="rounded-full bg-green-400/25 px-2.5 py-0.5 text-xs font-semibold text-green-100">
+                ● Đang hoạt động
+              </span>
+            </div>
+            <p className="text-sm text-blue-100">
+              @{user.username}
+              {user.student_code ? ` · MSSV: ${user.student_code}` : ""}
+              {user.department ? ` · ${user.department}` : ""}
+            </p>
+            <p className="text-xs text-blue-100/90">
+              {user.email ? `Email: ${user.email}` : "Chưa cập nhật email liên hệ"}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI tổng quan cá nhân */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">
+            {user.role === "LECTURER" ? "Buổi giảng dạy" : "Buổi học / tuần"}
+          </p>
+          <p className="mt-1 text-2xl font-bold text-navy">{sessions.length}</p>
+          <p className="mt-0.5 text-xs text-mute">{assignedCount} buổi đã có phòng</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Đơn đang chờ duyệt</p>
+          <p className="mt-1 text-2xl font-bold text-amber-600">{pendingCount}</p>
+          <p className="mt-0.5 text-xs text-mute">Đổi / mượn phòng</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Thông báo chưa đọc</p>
+          <p className="mt-1 text-2xl font-bold text-brand">{unreadCount}</p>
+          <p className="mt-0.5 text-xs text-mute">Trên tổng {notifications.length} tin</p>
+        </Card>
+        <Card className="!p-4">
+          <p className="text-xs font-semibold uppercase text-mute">Sự cố đã ghi nhận</p>
+          <p className="mt-1 text-2xl font-bold text-slate-700">{issueCount}</p>
+          <p className="mt-0.5 text-xs text-mute">Báo cáo kỹ thuật</p>
+        </Card>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Cột trái: Thông tin hồ sơ */}
+        <Card className="space-y-4">
+          <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
+            <span className="grid size-10 place-items-center rounded-xl bg-blue-50 text-navy">
+              <I n="user" s={20} />
+            </span>
+            <div>
+              <h3 className="font-semibold text-navy">Thông tin cá nhân</h3>
+              <p className="text-xs text-mute">Cập nhật họ tên, email liên hệ và đơn vị công tác / lớp khoa</p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveProfile} className="space-y-3.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Tên đăng nhập">
+                <input className={`${inp} bg-soft text-mute`} value={`@${user.username}`} disabled />
+              </Field>
+              <Field label="Vai trò hệ thống">
+                <input
+                  className={`${inp} bg-soft text-mute`}
+                  value={user.role === "LECTURER" ? "Giảng viên (LECTURER)" : "Sinh viên (STUDENT)"}
+                  disabled
+                />
+              </Field>
+            </div>
+            {user.student_code && (
+              <Field label="Mã số sinh viên (MSSV)">
+                <input className={`${inp} bg-soft text-mute`} value={user.student_code} disabled />
+              </Field>
+            )}
+            <Field label="Họ và tên">
+              <input className={inp} required value={fullName} onChange={(e) => setFullName(e.target.value)} />
+            </Field>
+            <Field label="Email liên hệ">
+              <input
+                type="email"
+                className={inp}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="VD: ten@vju.ac.vn"
+              />
+            </Field>
+            <Field label="Đơn vị / Khoa">
+              <input
+                className={inp}
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                placeholder={user.role === "LECTURER" ? "VD: Khoa Công nghệ thông tin" : "VD: K66 - CNTT"}
+              />
+            </Field>
+            {profileErr && <p className="rounded-lg bg-red-50 p-2.5 text-xs font-semibold text-red-600">{profileErr}</p>}
+            <Btn type="submit" loading={savingProfile} className="w-full sm:w-auto">
+              <I n="check" s={16} />
+              Lưu thay đổi hồ sơ
+            </Btn>
+          </form>
+        </Card>
+
+        {/* Cột phải: Bảo mật & Lối tắt */}
+        <div className="space-y-6">
+          <Card className="space-y-4">
+            <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
+              <span className="grid size-10 place-items-center rounded-xl bg-amber-50 text-amber-700">
+                <I n="lock" s={20} />
+              </span>
+              <div>
+                <h3 className="font-semibold text-navy">Đổi mật khẩu</h3>
+                <p className="text-xs text-mute">Khuyên dùng mật khẩu mạnh để bảo vệ tài khoản học tập</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-3.5">
+              <Field label="Mật khẩu hiện tại">
+                <input
+                  type="password"
+                  className={inp}
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu hiện tại"
+                />
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Mật khẩu mới">
+                  <input
+                    type="password"
+                    className={inp}
+                    required
+                    minLength={3}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Tối thiểu 3 ký tự"
+                  />
+                </Field>
+                <Field label="Xác nhận mật khẩu mới">
+                  <input
+                    type="password"
+                    className={inp}
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Nhập lại mật khẩu mới"
+                  />
+                </Field>
+              </div>
+              {pwErr && <p className="rounded-lg bg-red-50 p-2.5 text-xs font-semibold text-red-600">{pwErr}</p>}
+              <Btn type="submit" v="s" loading={savingPassword} className="w-full sm:w-auto">
+                <I n="shield" s={16} />
+                Cập nhật mật khẩu
+              </Btn>
+            </form>
+          </Card>
+
+          <Card className="space-y-3">
+            <h3 className="font-semibold text-navy">Truy cập nhanh</h3>
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                ["cal", user.role === "LECTURER" ? "Lịch dạy" : "Lịch học", "schedule"],
+                ["search", "Tìm phòng trống", "search"],
+                ["hist", "Theo dõi đơn", "history"],
+                ["warn", "Báo cáo sự cố", "issue"],
+              ].map(([icon, label, target]) => (
+                <button
+                  key={target}
+                  onClick={() => go(target)}
+                  className="flex items-center gap-2.5 rounded-xl bg-soft/70 px-3 py-2.5 text-left text-xs font-semibold text-navy transition hover:bg-blue-50"
+                >
+                  <I n={icon} s={16} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </Card>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1172,6 +1736,7 @@ function IssueView({
   const [issueType, setIssueType] = useState("Thiết bị (máy chiếu, micro)");
   const [desc, setDesc] = useState("");
   const [issues, setIssues] = useState<IssueItem[]>([]);
+  const [busy, setBusy] = useState(false);
 
   const load = () => {
     if (!online) return;
@@ -1190,18 +1755,20 @@ function IssueView({
       showToast("Chưa kết nối máy chủ. Chưa gửi được yêu cầu.");
       return;
     }
+    setBusy(true);
     try {
       await apiFetch("/api/issues", {
         method: "POST",
         body: JSON.stringify({ room_name: roomName, issue_type: issueType, description: desc.trim() }),
       });
+      setDesc("");
+      load();
+      showToast("Đã gửi báo cáo sự cố thành công");
     } catch {
       showToast("Không thể gửi báo cáo. Vui lòng thử lại.");
-      return;
+    } finally {
+      setBusy(false);
     }
-    setDesc("");
-    load();
-    showToast("Đã gửi báo cáo sự cố thành công");
   };
 
   const stMap: Record<string, [string, string]> = {
@@ -1212,16 +1779,29 @@ function IssueView({
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold sm:text-[28px]">Báo cáo sự cố phòng học</h1>
+      <div>
+        <h1 className="text-2xl font-bold sm:text-[28px]">Báo cáo sự cố phòng học</h1>
+        <p className="text-xs text-mute">Phản ánh nhanh thiết bị hỏng, điện nước hoặc cơ sở vật chất để được hỗ trợ kịp thời</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Chip t="b">Đã tiếp nhận: {issues.filter((i) => i.status === "RECEIVED").length}</Chip>
+        <Chip t="y">Đang xử lý: {issues.filter((i) => i.status === "IN_PROGRESS").length}</Chip>
+        <Chip t="g">Đã xử lý: {issues.filter((i) => i.status === "RESOLVED").length}</Chip>
+      </div>
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="space-y-4">
+        <Card className="space-y-4 self-start">
+          <h2 className="text-lg font-semibold">Gửi báo cáo mới</h2>
           <Field label="Phòng học">
             <select className={inp} value={roomName} onChange={(e) => setRoomName(e.target.value)}>
-              {rooms.map((r) => (
-                <option key={r.id} value={`${r.room_code} (${r.building})`}>
-                  {r.room_code} · {r.building}
-                </option>
-              ))}
+              {rooms.length === 0 ? (
+                <option value="Chưa có phòng">Chưa có phòng học</option>
+              ) : (
+                rooms.map((r) => (
+                  <option key={r.id} value={`${r.room_code} (${r.building})`}>
+                    {r.room_code} · {r.building}
+                  </option>
+                ))
+              )}
             </select>
           </Field>
           <Field label="Loại sự cố">
@@ -1233,24 +1813,36 @@ function IssueView({
             </select>
           </Field>
           <Field label="Mô tả chi tiết" error={desc.length > 0 && desc.length < 10 ? "Nhập tối thiểu 10 ký tự" : ""}>
-            <textarea rows={4} className={`${inp} h-auto py-2`} value={desc} onChange={(e) => setDesc(e.target.value)} />
+            <textarea
+              rows={4}
+              className={`${inp} h-auto py-2`}
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+              placeholder="Mô tả rõ tình trạng lỗi, vị trí thiết bị..."
+            />
           </Field>
-          <Btn className="w-full" disabled={desc.trim().length < 10} onClick={sendIssue}>
+          <Btn className="w-full" loading={busy} disabled={desc.trim().length < 10} onClick={sendIssue}>
             Gửi báo cáo kỹ thuật
           </Btn>
         </Card>
 
         <Card className="space-y-3">
           <h2 className="text-lg font-semibold">Các sự cố đã ghi nhận</h2>
-          {issues.map((it) => (
-            <div key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 py-2.5 last:border-0 text-sm">
-              <div>
-                <b>{it.room_name}</b> · <span className="text-xs text-mute">{it.issue_type}</span>
-                <p className="text-xs text-mute">{it.description}</p>
-              </div>
-              <Chip t={stMap[it.status]?.[0] || "b"}>{stMap[it.status]?.[1] || it.status}</Chip>
+          {issues.length === 0 ? (
+            <Empty t="Chưa có báo cáo sự cố" d="Các sự cố phòng học sẽ hiển thị tại đây sau khi được gửi." />
+          ) : (
+            <div className="space-y-2.5">
+              {issues.map((it) => (
+                <div key={it.id} className="flex items-start justify-between gap-3 rounded-xl bg-soft/60 p-3 text-sm">
+                  <div>
+                    <b className="text-navy">{it.room_name}</b> · <span className="text-xs text-mute">{it.issue_type}</span>
+                    <p className="mt-1 text-xs text-mute">{it.description}</p>
+                  </div>
+                  <Chip t={stMap[it.status]?.[0] || "b"}>{stMap[it.status]?.[1] || it.status}</Chip>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
         </Card>
       </div>
     </div>
@@ -1432,27 +2024,35 @@ export default function App() {
           </div>
         </div>
         <nav className="flex-1 space-y-1">
-          {navItems.map(([k, l, en, icon]) => (
-            <button
-              key={k}
-              onClick={() => setPage(k)}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                activeNav === k ? "bg-navy text-white" : "text-mute hover:bg-soft"
-              }`}
-            >
-              <I n={icon} s={18} />
-              <span className="text-left leading-tight">
-                {l}
-                <span className={`block text-[11px] font-normal ${activeNav === k ? "text-blue-100" : "text-slate-500"}`}>
-                  {en}
+          {navItems.map(([k, l, en, icon]) => {
+            const unread = k === "notif" ? notifications.filter((n) => n.is_unread).length : 0;
+            return (
+              <button
+                key={k}
+                onClick={() => setPage(k)}
+                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                  activeNav === k ? "bg-navy text-white" : "text-mute hover:bg-soft"
+                }`}
+              >
+                <I n={icon} s={18} />
+                <span className="flex-1 text-left leading-tight">
+                  {l}
+                  <span className={`block text-[11px] font-normal ${activeNav === k ? "text-blue-100" : "text-slate-500"}`}>
+                    {en}
+                  </span>
                 </span>
-              </span>
-            </button>
-          ))}
+                {unread > 0 && (
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${activeNav === k ? "bg-amber text-ink" : "bg-red-500 text-white"}`}>
+                    {unread}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
         <div className="mt-2 flex items-center gap-3 rounded-xl border-t border-slate-100 pt-3 px-2">
           <span className="grid size-9 place-items-center rounded-full bg-amber text-xs font-bold text-ink">
-            {user.full_name.slice(0, 2).toUpperCase()}
+            {getInitials(user.full_name)}
           </span>
           <span className="flex-1 truncate text-xs">
             <b className="block truncate">{user.full_name}</b>
@@ -1523,76 +2123,35 @@ export default function App() {
             showToast={showToast}
           />
         )}
-        {page === "history" && <HistoryView online={online} user={user} showToast={showToast} />}
+        {page === "history" && (
+          <HistoryView online={online} user={user} onCreateNew={() => setPage("book")} showToast={showToast} />
+        )}
         {page === "notif" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h1 className="text-2xl font-bold sm:text-[28px]">Thông báo biến động phòng & Phê duyệt</h1>
-              {online && (
-                <Btn
-                  v="s"
-                  className="!h-9 !text-xs"
-                  onClick={() => {
-                    const token = getStoredToken();
-                    apiFetch("/api/notifications/read-all", { method: "POST" }).then(() => {
-                      if (token === getStoredToken()) setNotifications(prev => prev.map(x => ({ ...x, is_unread: false })));
-                    }).catch(() => {
-                      if (token === getStoredToken()) showToast("Không thể cập nhật thông báo.");
-                    });
-                  }}
-                >
-                  Đánh dấu đã đọc hết
-                </Btn>
-              )}
-            </div>
-            <Card className="space-y-3">
-              {!notifications.length && <p>Chưa có thông báo.</p>}
-              {notifications.map((n) => (
-                <div key={n.id} className={`rounded-xl p-3.5 text-sm ${n.is_unread ? "bg-blue-50" : "bg-soft/40"}`}>
-                  <div className="flex items-center justify-between">
-                    <Chip t={n.tone}>{n.category}</Chip>
-                    <span className="text-xs text-mute">{n.created_at}</span>
-                  </div>
-                  <p className="mt-1.5">{n.message}</p>
-                </div>
-              ))}
-            </Card>
-          </div>
+          <NotificationsView
+            online={online}
+            notifications={notifications}
+            onMarkAllRead={() => {
+              const token = getStoredToken();
+              apiFetch("/api/notifications/read-all", { method: "POST" }).then(() => {
+                if (token === getStoredToken()) setNotifications((prev) => prev.map((x) => ({ ...x, is_unread: false })));
+              }).catch(() => {
+                if (token === getStoredToken()) showToast("Không thể cập nhật thông báo.");
+              });
+            }}
+          />
         )}
         {page === "issue" && <IssueView online={online} rooms={rooms} showToast={showToast} />}
         {page === "profile" && (
-          <div className="space-y-5">
-            <h1 className="text-2xl font-bold sm:text-[28px]">Hồ sơ tài khoản</h1>
-            <Card className="max-w-xl space-y-3">
-              <div className="flex items-center gap-4">
-                <div className="grid size-14 place-items-center rounded-full bg-navy text-lg font-bold text-white">
-                  {user.full_name.slice(0, 2).toUpperCase()}
-                </div>
-                <div>
-                  <b className="text-lg">{user.full_name}</b>
-                  <p className="text-xs text-mute">
-                    @{user.username} · Vai trò: <b>{user.role}</b>
-                  </p>
-                </div>
-              </div>
-              {user.student_code && (
-                <div className="flex justify-between border-t border-slate-100 pt-3 text-sm">
-                  <span className="text-mute">Mã số sinh viên (MSSV)</span>
-                  <b>{user.student_code}</b>
-                </div>
-              )}
-              <div className="flex justify-between border-t border-slate-100 pt-3 text-sm">
-                <span className="text-mute">Đơn vị / Khoa</span>
-                <b>{user.department || "ĐHQG"}</b>
-              </div>
-              <div className="pt-2">
-                <Btn v="s" className="w-full !text-red-600" onClick={handleLogout}>
-                  <I n="out" s={18} />
-                  Đăng xuất tài khoản
-                </Btn>
-              </div>
-            </Card>
-          </div>
+          <ProfileView
+            online={online}
+            user={user}
+            sessions={mySessions}
+            notifications={notifications}
+            go={setPage}
+            onUserUpdated={setUser}
+            onLogout={handleLogout}
+            showToast={showToast}
+          />
         )}
         </>}
       </main>

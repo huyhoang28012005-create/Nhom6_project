@@ -110,6 +110,38 @@ def test_auth_and_rbac_4_roles(client: TestClient):
     assert client.post("/api/auth/login", json={"username": "gv_moi", "password": "456"}).status_code == 403
 
 
+def test_self_profile_update_and_password_change(client: TestClient):
+    gv_h = auth_header(client, "gv_an")
+
+    # Cập nhật thông tin cá nhân không đổi vai trò
+    upd = client.put(
+        "/api/auth/me",
+        json={"full_name": "TS. Nguyễn Văn An (Updated)", "email": "an.updated@vju.edu.vn", "department": "Khoa KHMT"},
+        headers=gv_h,
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["full_name"] == "TS. Nguyễn Văn An (Updated)"
+    assert upd.json()["email"] == "an.updated@vju.edu.vn"
+    assert upd.json()["role"] == "LECTURER"
+
+    # Đổi mật khẩu sai mật khẩu cũ -> 400
+    bad_pw = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "wrong", "new_password": "newpassword123"},
+        headers=gv_h,
+    )
+    assert bad_pw.status_code == 400
+
+    # Đổi mật khẩu đúng -> 200 và đăng nhập được bằng mật khẩu mới
+    ok_pw = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "123", "new_password": "newpassword123"},
+        headers=gv_h,
+    )
+    assert ok_pw.status_code == 200
+    assert client.post("/api/auth/login", json={"username": "gv_an", "password": "newpassword123"}).status_code == 200
+
+
 def test_demo_auth_seed_is_disabled_outside_development(client: TestClient, monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     response = client.post("/api/auth/seed")
