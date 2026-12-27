@@ -1162,6 +1162,28 @@ function CatalogTab({
   const [cWd, setCWd] = useState("2");
   const [cShift, setCShift] = useState("1");
 
+  const [editingRoom, setEditingRoom] = useState<RoomItem | null>(null);
+  const [roomForm, setRoomForm] = useState({
+    room_code: "",
+    building: "",
+    floor: "",
+    capacity: "40",
+    room_type: "classroom",
+    equipment: "",
+  });
+  const [savingRoom, setSavingRoom] = useState(false);
+
+  const [editingClass, setEditingClass] = useState<CourseClassItem | null>(null);
+  const [classForm, setClassForm] = useState({
+    class_code: "",
+    course_name: "",
+    lecturer: "",
+    student_count: "40",
+    required_room_type: "classroom",
+    required_equipment: "",
+  });
+  const [savingClass, setSavingClass] = useState(false);
+
   const loadClasses = async () => {
     if (!online) return;
     try {
@@ -1197,6 +1219,112 @@ function CatalogTab({
       flash("g", `Đã thêm phòng học ${rCode.trim()}`);
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể tạo phòng");
+    }
+  };
+
+  const openEditRoom = (r: RoomItem) => {
+    setEditingRoom(r);
+    setRoomForm({
+      room_code: r.room_code,
+      building: r.building,
+      floor: r.floor !== null && r.floor !== undefined ? String(r.floor) : "",
+      capacity: String(r.capacity),
+      room_type: r.room_type,
+      equipment: r.equipment || "",
+    });
+  };
+
+  const saveEditRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRoom) return;
+    const cap = Number(roomForm.capacity);
+    if (!roomForm.room_code.trim() || !roomForm.building.trim() || !Number.isInteger(cap) || cap <= 0) {
+      flash("a", "Vui lòng nhập đầy đủ mã phòng, tòa nhà và sức chứa hợp lệ");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng sửa phòng cần kết nối Backend");
+      return;
+    }
+    setSavingRoom(true);
+    try {
+      await apiFetch(`/api/rooms/${editingRoom.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          room_code: roomForm.room_code.trim(),
+          building: roomForm.building.trim(),
+          floor: roomForm.floor.trim() ? Number(roomForm.floor) : null,
+          capacity: cap,
+          room_type: roomForm.room_type,
+          equipment: roomForm.equipment.trim() || null,
+        }),
+      });
+      setEditingRoom(null);
+      await onReload();
+      flash("g", `Đã cập nhật phòng ${roomForm.room_code.trim()}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể cập nhật phòng");
+    } finally {
+      setSavingRoom(false);
+    }
+  };
+
+  const openEditClass = (c: CourseClassItem) => {
+    setEditingClass(c);
+    setClassForm({
+      class_code: c.class_code,
+      course_name: c.course_name,
+      lecturer: c.lecturer || "",
+      student_count: String(c.student_count),
+      required_room_type: c.required_room_type,
+      required_equipment: c.required_equipment || "",
+    });
+  };
+
+  const saveEditClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClass) return;
+    const sc = Number(classForm.student_count);
+    if (!classForm.class_code.trim() || !classForm.course_name.trim() || !Number.isInteger(sc) || sc <= 0) {
+      flash("a", "Vui lòng nhập đầy đủ mã lớp, tên môn và sĩ số hợp lệ");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng sửa lớp cần kết nối Backend");
+      return;
+    }
+    setSavingClass(true);
+    try {
+      await apiFetch(`/api/classes/${editingClass.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          class_code: classForm.class_code.trim(),
+          course_name: classForm.course_name.trim(),
+          lecturer: classForm.lecturer.trim() || null,
+          student_count: sc,
+          required_room_type: classForm.required_room_type,
+          required_equipment: classForm.required_equipment.trim() || null,
+        }),
+      });
+      setEditingClass(null);
+      await loadClasses();
+      await onReload();
+      flash("g", `Đã cập nhật lớp ${classForm.class_code.trim()}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể cập nhật lớp học phần");
+    } finally {
+      setSavingClass(false);
+    }
+  };
+
+  const removeClass = async (id: number, code: string) => {
+    try {
+      await apiFetch(`/api/classes/${id}`, { method: "DELETE" });
+      await loadClasses();
+      await onReload();
+      flash("g", `Đã xóa lớp ${code}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể xóa lớp học phần");
     }
   };
 
@@ -1379,7 +1507,7 @@ function CatalogTab({
                   <th className="px-4 py-3">Loại phòng</th>
                   <th className="px-4 py-3">Sức chứa</th>
                   <th className="px-4 py-3">Thiết bị</th>
-                  <th className="px-4 py-3 text-right">Xóa</th>
+                  <th className="px-4 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -1391,13 +1519,18 @@ function CatalogTab({
                     <td className="px-4 py-3">{r.capacity} chỗ</td>
                     <td className="px-4 py-3 text-xs text-mute">{r.equipment || "—"}</td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => removeRoom(r.id, r.room_code)}
-                        className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
-                        title="Xóa phòng"
-                      >
-                        <I n="trash" s={16} />
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => openEditRoom(r)}>
+                          Sửa
+                        </Btn>
+                        <button
+                          onClick={() => removeRoom(r.id, r.room_code)}
+                          className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
+                          title="Xóa phòng"
+                        >
+                          <I n="trash" s={16} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1465,6 +1598,7 @@ function CatalogTab({
                   <th className="px-4 py-3">Giảng viên</th>
                   <th className="px-4 py-3">Sĩ số</th>
                   <th className="px-4 py-3">Yêu cầu phòng & Thiết bị</th>
+                  <th className="px-4 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -1477,12 +1611,214 @@ function CatalogTab({
                     <td className="px-4 py-3 text-xs text-mute">
                       {roomTypeLabel(c.required_room_type)} {c.required_equipment ? `· ${c.required_equipment}` : ""}
                     </td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => openEditClass(c)}>
+                          Sửa
+                        </Btn>
+                        <button
+                          onClick={() => removeClass(c.id, c.class_code)}
+                          className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
+                          title="Xóa lớp học phần"
+                        >
+                          <I n="trash" s={16} />
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </Card>
         </>
+      )}
+
+      {editingRoom && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-ink/50 p-4"
+          onClick={() => setEditingRoom(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-room-title"
+            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveEditRoom}
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="edit-room-title" className="text-xl font-bold text-navy">
+                Sửa phòng học {editingRoom.room_code}
+              </h2>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => setEditingRoom(null)}
+                className="rounded-lg p-1.5 text-mute hover:bg-soft"
+              >
+                <I n="x" />
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Mã phòng">
+                <input
+                  className={inp}
+                  required
+                  value={roomForm.room_code}
+                  onChange={(e) => setRoomForm({ ...roomForm, room_code: e.target.value })}
+                />
+              </Field>
+              <Field label="Tòa nhà">
+                <input
+                  className={inp}
+                  required
+                  value={roomForm.building}
+                  onChange={(e) => setRoomForm({ ...roomForm, building: e.target.value })}
+                />
+              </Field>
+              <Field label="Tầng (tùy chọn)">
+                <input
+                  type="number"
+                  className={inp}
+                  value={roomForm.floor}
+                  onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })}
+                />
+              </Field>
+              <Field label="Sức chứa (chỗ)">
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  className={inp}
+                  value={roomForm.capacity}
+                  onChange={(e) => setRoomForm({ ...roomForm, capacity: e.target.value })}
+                />
+              </Field>
+            </div>
+            <Field label="Loại phòng">
+              <select
+                className={inp}
+                value={roomForm.room_type}
+                onChange={(e) => setRoomForm({ ...roomForm, room_type: e.target.value })}
+              >
+                <option value="classroom">Lý thuyết tiêu chuẩn</option>
+                <option value="lab">Phòng Lab máy tính</option>
+                <option value="hall">Giảng đường bậc thang</option>
+                <option value="group">Phòng học nhóm</option>
+              </select>
+            </Field>
+            <Field label="Thiết bị (ngăn cách bằng dấu phẩy)">
+              <input
+                className={inp}
+                value={roomForm.equipment}
+                onChange={(e) => setRoomForm({ ...roomForm, equipment: e.target.value })}
+                placeholder="VD: Máy chiếu, Điều hòa, Wi-Fi"
+              />
+            </Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <Btn v="s" onClick={() => setEditingRoom(null)}>
+                Hủy
+              </Btn>
+              <Btn type="submit" loading={savingRoom}>
+                Lưu thay đổi
+              </Btn>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editingClass && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-ink/50 p-4"
+          onClick={() => setEditingClass(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-class-title"
+            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveEditClass}
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="edit-class-title" className="text-xl font-bold text-navy">
+                Sửa lớp học phần {editingClass.class_code}
+              </h2>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => setEditingClass(null)}
+                className="rounded-lg p-1.5 text-mute hover:bg-soft"
+              >
+                <I n="x" />
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Mã lớp học phần">
+                <input
+                  className={inp}
+                  required
+                  value={classForm.class_code}
+                  onChange={(e) => setClassForm({ ...classForm, class_code: e.target.value })}
+                />
+              </Field>
+              <Field label="Sĩ số SV">
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  className={inp}
+                  value={classForm.student_count}
+                  onChange={(e) => setClassForm({ ...classForm, student_count: e.target.value })}
+                />
+              </Field>
+            </div>
+            <Field label="Tên môn học">
+              <input
+                className={inp}
+                required
+                value={classForm.course_name}
+                onChange={(e) => setClassForm({ ...classForm, course_name: e.target.value })}
+              />
+            </Field>
+            <Field label="Giảng viên">
+              <input
+                className={inp}
+                value={classForm.lecturer}
+                onChange={(e) => setClassForm({ ...classForm, lecturer: e.target.value })}
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Loại phòng yêu cầu">
+                <select
+                  className={inp}
+                  value={classForm.required_room_type}
+                  onChange={(e) => setClassForm({ ...classForm, required_room_type: e.target.value })}
+                >
+                  <option value="classroom">Lý thuyết tiêu chuẩn</option>
+                  <option value="lab">Phòng Lab máy tính</option>
+                  <option value="hall">Giảng đường</option>
+                  <option value="group">Phòng học nhóm</option>
+                </select>
+              </Field>
+              <Field label="Thiết bị yêu cầu">
+                <input
+                  className={inp}
+                  value={classForm.required_equipment}
+                  onChange={(e) => setClassForm({ ...classForm, required_equipment: e.target.value })}
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Btn v="s" onClick={() => setEditingClass(null)}>
+                Hủy
+              </Btn>
+              <Btn type="submit" loading={savingClass}>
+                Lưu thay đổi
+              </Btn>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );
