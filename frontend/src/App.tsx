@@ -373,7 +373,7 @@ function HomeView({
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           ["search", "Phòng trống", "search"],
-          ["swap", user.role === "LECTURER" ? "Xin đổi phòng" : "Mượn phòng nhóm", "book"],
+          ["swap", user.role === "LECTURER" ? "Xin đổi phòng" : "Đặt phòng nhóm", "book"],
           ["warn", "Báo sự cố", "issue"],
           ["user", "Hồ sơ cá nhân", "profile"],
         ].map(([icon, label, page]) => (
@@ -804,7 +804,7 @@ function SearchRoomsView({
                           disabled={!free}
                           onClick={() => onPickRoom(r, "book")}
                         >
-                          {userRole === "LECTURER" ? "Xin đổi tới" : "Mượn phòng"}
+                          {userRole === "LECTURER" ? "Xin đổi tới" : "Đặt phòng"}
                         </Btn>
                       </div>
                     </div>
@@ -912,7 +912,7 @@ function ActionFormView({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
-  // Chế độ Sinh viên: Mượn phòng học nhóm / thảo luận
+  // Chế độ Sinh viên: Đặt phòng học nhóm / thảo luận
   const today = localToday();
   const [useDate, setUseDate] = useState(preselectedRoom?.availability_date || today);
   const [shiftLabel, setShiftLabel] = useState(
@@ -991,7 +991,7 @@ function ActionFormView({
           purpose: reason.trim(),
         }),
       });
-      showToast("Đã gửi yêu cầu mượn phòng học nhóm, chờ xét duyệt!");
+      showToast("Đã gửi yêu cầu đặt phòng học nhóm, chờ xét duyệt!");
       onDone();
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : "Không thể đặt phòng");
@@ -1051,8 +1051,8 @@ function ActionFormView({
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-bold sm:text-[28px]">Mượn phòng tự học / Thảo luận nhóm</h1>
-        <p className="text-xs text-mute">Gửi đề xuất mượn phòng học nhóm hoặc phòng đọc thư viện</p>
+        <h1 className="text-2xl font-bold sm:text-[28px]">Đặt phòng tự học / Thảo luận nhóm</h1>
+        <p className="text-xs text-mute">Gửi đề xuất đặt phòng học nhóm hoặc phòng đọc thư viện</p>
       </div>
       <Card className="max-w-2xl space-y-4">
         <form onSubmit={submitStudentBooking} className="space-y-4">
@@ -1107,7 +1107,7 @@ function ActionFormView({
           </Field>
           {err && <p className="text-xs font-semibold text-red-600">{err}</p>}
           <Btn type="submit" loading={busy}>
-            Gửi yêu cầu mượn phòng
+            Gửi yêu cầu đặt phòng
           </Btn>
         </form>
       </Card>
@@ -1190,11 +1190,11 @@ function HistoryView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold sm:text-[28px]">Theo dõi tiến độ đơn yêu cầu (LEC-04)</h1>
-          <p className="text-xs text-mute">Xem trạng thái xử lý đơn đổi phòng và yêu cầu mượn phòng của bạn</p>
+          <p className="text-xs text-mute">Xem trạng thái xử lý đơn đổi phòng và yêu cầu đặt phòng của bạn</p>
         </div>
         <Btn onClick={onCreateNew}>
           <I n="plus" s={16} />
-          {user.role === "LECTURER" ? "Tạo đơn đổi phòng" : "Mượn phòng mới"}
+          {user.role === "LECTURER" ? "Tạo đơn đổi phòng" : "Đặt phòng mới"}
         </Btn>
       </div>
 
@@ -1270,9 +1270,9 @@ function HistoryView({
       )}
 
       <Card className="space-y-3">
-        <h2 className="text-lg font-semibold">Lịch sử mượn phòng học nhóm</h2>
+        <h2 className="text-lg font-semibold">Lịch sử đặt phòng học nhóm</h2>
         {filteredBookings.length === 0 ? (
-          <Empty t="Không có lượt mượn phòng phù hợp" d="Yêu cầu mượn phòng của bạn sẽ hiển thị tại đây." />
+          <Empty t="Không có lượt đặt phòng phù hợp" d="Yêu cầu đặt phòng của bạn sẽ hiển thị tại đây." />
         ) : (
           <div className="space-y-2.5">
             {filteredBookings.map((b) => (
@@ -1569,7 +1569,7 @@ function ProfileView({
         <Card className="!p-4">
           <p className="text-xs font-semibold uppercase text-mute">Đơn đang chờ duyệt</p>
           <p className="mt-1 text-2xl font-bold text-amber-600">{pendingCount}</p>
-          <p className="mt-0.5 text-xs text-mute">Đổi / mượn phòng</p>
+          <p className="mt-0.5 text-xs text-mute">Đổi / đặt phòng</p>
         </Card>
         <Card className="!p-4">
           <p className="text-xs font-semibold uppercase text-mute">Thông báo chưa đọc</p>
@@ -2003,7 +2003,7 @@ export default function App() {
     ["home", "Trang chủ", "Home", "home"],
     ["schedule", user.role === "LECTURER" ? "Lịch dạy" : "Lịch học", "Schedule", "cal"],
     ["search", "Tìm phòng", "Available Rooms", "search"],
-    ["book", user.role === "LECTURER" ? "Xin đổi phòng" : "Mượn phòng", "Request", "swap"],
+    ["book", user.role === "LECTURER" ? "Xin đổi phòng" : "Đặt phòng", "Request", "swap"],
     ["history", "Theo dõi đơn", "Requests", "hist"],
     ["notif", "Thông báo", "Alerts", "bell"],
     ["issue", "Báo sự cố", "Issues", "warn"],

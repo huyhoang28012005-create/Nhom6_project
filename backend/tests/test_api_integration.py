@@ -633,7 +633,7 @@ def test_notifications_are_private_and_read_state_is_per_user(
     student_notifications = student_res.json()
 
     shared_message = "Cơ sở dữ liệu (INT2211-02)"
-    private_message = "Yêu cầu mượn phòng TV-301"
+    private_message = "Yêu cầu đặt phòng TV-301"
 
     student_shared = next(
         n for n in student_notifications

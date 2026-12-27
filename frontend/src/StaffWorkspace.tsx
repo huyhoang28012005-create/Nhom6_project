@@ -104,7 +104,7 @@ function DashboardTab({
       flash("a", "Chức năng reset dữ liệu cần kết nối Backend");
       return;
     }
-    if (!window.confirm("Reset lịch đã xếp về 0?\n\nThao tác này chỉ xóa các lớp học phần, buổi học, danh sách đăng ký lớp và đơn xin đổi phòng. Tài nguyên phòng học, đơn mượn phòng, báo cáo sự cố, thông báo và tài khoản người dùng sẽ được giữ nguyên. Không thể hoàn tác.")) return;
+    if (!window.confirm("Reset lịch đã xếp về 0?\n\nThao tác này chỉ xóa các lớp học phần, buổi học, danh sách đăng ký lớp và đơn xin đổi phòng. Tài nguyên phòng học, đơn đặt phòng, báo cáo sự cố, thông báo và tài khoản người dùng sẽ được giữ nguyên. Không thể hoàn tác.")) return;
     setResetting(true);
     try {
       await apiFetch("/api/admin/reset-data", { method: "POST" });
@@ -820,7 +820,7 @@ function AssignTab({
   );
 }
 
-/* ==================== 4. XÉT DUYỆT ĐƠN ĐỔI PHÒNG & MƯỢN PHÒNG (OFF-07) ==================== */
+/* ==================== 4. XÉT DUYỆT ĐƠN ĐỔI PHÒNG & ĐẶT PHÒNG (OFF-07) ==================== */
 function ApproveTab({
   online,
   onReload,
@@ -887,7 +887,7 @@ function ApproveTab({
         body: JSON.stringify({ action }),
       });
       await loadData();
-      flash("g", action === "APPROVE" ? "Đã duyệt yêu cầu mượn phòng" : "Đã từ chối mượn phòng");
+      flash("g", action === "APPROVE" ? "Đã duyệt yêu cầu đặt phòng" : "Đã từ chối đặt phòng");
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) await loadData();
       flash("r", err instanceof Error ? err.message : "Lỗi xử lý");
@@ -995,10 +995,10 @@ function ApproveTab({
         )}
       </Card>
 
-      {/* Yêu cầu mượn phòng học nhóm từ Sinh viên */}
+      {/* Yêu cầu đặt phòng học nhóm từ Sinh viên */}
       {bookings.filter((b) => b.status === "PENDING").length > 0 && (
         <Card className="space-y-3">
-          <h2 className="text-lg font-semibold">Yêu cầu mượn phòng học nhóm / tự học đang chờ duyệt</h2>
+          <h2 className="text-lg font-semibold">Yêu cầu đặt phòng học nhóm / tự học đang chờ duyệt</h2>
           {bookings
             .filter((b) => b.status === "PENDING")
             .map((b) => (

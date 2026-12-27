@@ -809,7 +809,7 @@ class IssueStatusUpdate(BaseModel):
     status: str = Field(pattern="^(RECEIVED|IN_PROGRESS|RESOLVED)$")
 
 
-@ops_router.get("/bookings", summary="Lịch sử đặt/mượn phòng học")
+@ops_router.get("/bookings", summary="Lịch sử đặt phòng học")
 def list_bookings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -909,7 +909,7 @@ def check_timetable_room_booking_conflict(
             )
 
 
-@ops_router.post("/bookings", status_code=status.HTTP_201_CREATED, summary="Gửi yêu cầu đặt/mượn phòng")
+@ops_router.post("/bookings", status_code=status.HTTP_201_CREATED, summary="Gửi yêu cầu đặt phòng")
 def create_booking(
     body: RoomBookingCreate,
     db: Session = Depends(get_db),
@@ -969,7 +969,7 @@ def cancel_booking(
     return {"message": "Đã hủy đặt phòng thành công"}
 
 
-@ops_router.post("/bookings/{booking_id}/review", summary="Duyệt / Từ chối mượn phòng")
+@ops_router.post("/bookings/{booking_id}/review", summary="Duyệt / Từ chối đặt phòng")
 def review_booking(
     booking_id: int,
     body: ReviewDecision,
@@ -1289,7 +1289,7 @@ def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
         ]
     )
 
-    # Lịch sử mượn phòng học nhóm mẫu
+    # Lịch sử đặt phòng học nhóm mẫu
     db.add_all(
         [
             RoomBooking(
@@ -1350,7 +1350,7 @@ def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
                 target_username="sv_minhanh",
                 category="Kết quả duyệt",
                 tone="g",
-                message="Yêu cầu mượn phòng TV-301 phục vụ ôn tập nhóm đã được Phòng Đào tạo phê duyệt.",
+                message="Yêu cầu đặt phòng TV-301 phục vụ ôn tập nhóm đã được Phòng Đào tạo phê duyệt.",
                 is_unread=True,
             ),
         ]

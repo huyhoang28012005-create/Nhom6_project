@@ -168,7 +168,7 @@ class RoomChangeRequest(Base):
 
 
 class RoomBooking(Base):
-    """Yêu cầu đặt/mượn phòng học nhóm hoặc học bù trên cổng thông tin."""
+    """Yêu cầu đặt phòng học nhóm hoặc học bù trên cổng thông tin."""
 
     __tablename__ = "room_bookings"
 
