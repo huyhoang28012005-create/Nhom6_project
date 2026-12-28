@@ -246,6 +246,40 @@ def test_room_catalog_import_uses_capacity_and_skips_existing_codes(client: Test
     assert imported_rooms["MYDI-LHP-502"]["room_type"] == "lab"
 
 
+def test_room_catalog_import_reads_optional_capacity_and_equipment(client: TestClient):
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Du lieu"
+    worksheet.append(["index", "MÃ PHÒNG", "CƠ SỞ", "TÒA NHÀ", "TẦNG", "SỐ PHÒNG", "CHỨC NĂNG PHÒNG", "SỨC CHỨA", "THIẾT BỊ"])
+    worksheet.append(["index", "ma_phong", "co_so", "toa_nha", "tang", "so_phong", "chuc_nang_phong", "suc_chua", "thiet_bi"])
+    worksheet.append([1, "OPT-CAP-101", "HÒA LẠC", "TÒA A", 1, 101, "PHÒNG HỌC THƯỜNG", 75, "Máy chiếu, Điều hòa"])
+    worksheet.append([2, "OPT-DEF-102", "HÒA LẠC", "TÒA A", 1, 102, "PHÒNG MÁY TÍNH", None, None])
+    file_buffer = BytesIO()
+    workbook.save(file_buffer)
+    workbook.close()
+
+    response = client.post(
+        "/api/rooms/import",
+        headers=auth_header(client, "officer01"),
+        files={
+            "file": (
+                "rooms_ext.xlsx",
+                file_buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        data={"capacity": "50"},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["imported_count"] == 2
+
+    rooms = {r["room_code"]: r for r in client.get("/api/rooms").json()}
+    assert rooms["OPT-CAP-101"]["capacity"] == 75
+    assert rooms["OPT-CAP-101"]["equipment"] == "Máy chiếu, Điều hòa"
+    assert rooms["OPT-DEF-102"]["capacity"] == 50
+    assert rooms["OPT-DEF-102"]["equipment"] is None
+
+
 def test_teacher_template_download_and_import(client: TestClient):
     template = client.get("/api/timetable/template")
     assert template.status_code == 200

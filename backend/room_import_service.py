@@ -17,6 +17,42 @@ REQUIRED_FIELDS = {
     "so_phong",
     "chuc_nang_phong",
 }
+CAPACITY_ALIASES = {
+    "suc_chua",
+    "suc chua",
+    "suc_chua_phong",
+    "suc chua phong",
+    "so_cho",
+    "so cho",
+    "so_cho_ngoi",
+    "so cho ngoi",
+    "so_ghe",
+    "so ghe",
+    "capacity",
+}
+EQUIPMENT_ALIASES = {
+    "thiet_bi",
+    "thiet bi",
+    "trang_thiet_bi",
+    "trang thiet bi",
+    "co_so_vat_chat",
+    "co so vat chat",
+    "tien_ich",
+    "tien ich",
+    "equipment",
+}
+
+
+def _find_optional_column(worksheet, aliases: set[str]) -> int | None:
+    for header_row in (2, 1):
+        for column in range(1, worksheet.max_column + 1):
+            raw = worksheet.cell(header_row, column).value
+            if raw is None:
+                continue
+            key = _normalize(str(raw).strip())
+            if key in aliases:
+                return column
+    return None
 
 
 def _clean(value: Any) -> str | None:
@@ -74,6 +110,9 @@ def read_room_catalog_excel(file_content: bytes) -> dict[str, Any]:
                 }],
             }
 
+        capacity_col = _find_optional_column(worksheet, CAPACITY_ALIASES)
+        equipment_col = _find_optional_column(worksheet, EQUIPMENT_ALIASES)
+
         rows: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         seen_codes: set[str] = set()
@@ -118,11 +157,26 @@ def read_room_catalog_excel(file_content: bytes) -> dict[str, Any]:
 
                 floor = _to_int(values["tang"], "Tầng")
                 room_number = _clean(values["so_phong"])
+
+                room_capacity: int | None = None
+                if capacity_col is not None:
+                    raw_cap = worksheet.cell(row_number, capacity_col).value
+                    if _clean(raw_cap) is not None:
+                        room_capacity = _to_int(raw_cap, "Sức chứa")
+                        if room_capacity <= 0:
+                            raise ValueError("Sức chứa phải là số nguyên dương")
+
+                room_equipment: str | None = None
+                if equipment_col is not None:
+                    room_equipment = _clean(worksheet.cell(row_number, equipment_col).value)
+
                 rows.append({
                     "room_code": room_code,
                     "building": building,
                     "floor": floor,
                     "room_type": room_type,
+                    "capacity": room_capacity,
+                    "equipment": room_equipment,
                     "notes": f"Chức năng: {function}" + (f" · Số phòng: {room_number}" if room_number else ""),
                 })
             except (TypeError, ValueError) as exc:

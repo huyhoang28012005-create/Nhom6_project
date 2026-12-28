@@ -392,11 +392,29 @@ async def import_room_catalog(
         for (code,) in db.query(Room.room_code).filter(Room.room_code.in_(room_codes)).all()
     }
     new_rooms = [
-        Room(**row, capacity=capacity, equipment=None)
+        Room(
+            room_code=row["room_code"],
+            building=row["building"],
+            floor=row["floor"],
+            room_type=row["room_type"],
+            notes=row["notes"],
+            capacity=row["capacity"] if row.get("capacity") is not None else capacity,
+            equipment=row.get("equipment"),
+        )
         for row in result["rows"]
         if row["room_code"].casefold() not in existing_codes
     ]
     skipped_count = len(result["rows"]) - len(new_rooms)
+    from_file_cap = sum(
+        1
+        for row in result["rows"]
+        if row["room_code"].casefold() not in existing_codes and row.get("capacity") is not None
+    )
+    from_file_eq = sum(
+        1
+        for row in result["rows"]
+        if row["room_code"].casefold() not in existing_codes and row.get("equipment")
+    )
 
     try:
         db.add_all(new_rooms)
@@ -405,7 +423,11 @@ async def import_room_catalog(
                 entity_type="ROOM",
                 action="IMPORT",
                 target_code=file.filename or "rooms.xlsx",
-                summary=f"Đã nhập {len(new_rooms)} phòng ({capacity} chỗ/phòng); bỏ qua {skipped_count} mã đã có",
+                summary=(
+                    f"Đã nhập {len(new_rooms)} phòng (mặc định {capacity} chỗ; "
+                    f"{from_file_cap} theo cột sức chứa, {from_file_eq} có thiết bị); "
+                    f"bỏ qua {skipped_count} mã đã có"
+                ),
                 actor_name=current_user.full_name,
                 actor_role=current_user.role,
             )

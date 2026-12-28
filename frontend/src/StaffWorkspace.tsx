@@ -1447,7 +1447,7 @@ function CatalogTab({
       await loadHistory();
       flash(
         "g",
-        `Đã nhập ${result.imported_count} phòng (${result.capacity} chỗ/phòng); bỏ qua ${result.skipped_count} mã đã có`,
+        `Đã nhập ${result.imported_count} phòng (mặc định ${result.capacity} chỗ/phòng nếu tệp để trống); bỏ qua ${result.skipped_count} mã đã có`,
       );
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể nhập danh sách phòng");
@@ -1549,8 +1549,8 @@ function CatalogTab({
           <Card className="space-y-3">
             <h2 className="font-semibold">Nhập danh sách phòng VJU</h2>
             <p className="text-sm text-mute">
-              Chọn file có worksheet <b>Du lieu</b>. Tệp nguồn không có sức chứa nên các phòng mới sẽ dùng giá trị mặc định bên dưới;
-              xác nhận sức chứa thực tế trước khi dùng chức năng xếp phòng. Mã phòng đã tồn tại sẽ được giữ nguyên.
+              Chọn file có worksheet <b>Du lieu</b>. Hỗ trợ đọc thêm 2 cột tùy chọn <b>Sức chứa</b> (<code>suc_chua</code> / <code>capacity</code>) và{" "}
+              <b>Thiết bị</b> (<code>thiet_bi</code> / <code>equipment</code>); nếu tệp không có hoặc ô để trống, hệ thống sẽ dùng sức chứa mặc định bên dưới. Mã phòng đã tồn tại sẽ được giữ nguyên.
             </p>
             <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto]">
               <Field label="File danh sách phòng (.xlsx)">
