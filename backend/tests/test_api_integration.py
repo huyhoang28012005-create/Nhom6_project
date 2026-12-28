@@ -280,6 +280,41 @@ def test_room_catalog_import_reads_optional_capacity_and_equipment(client: TestC
     assert rooms["OPT-DEF-102"]["equipment"] is None
 
 
+def test_room_bulk_delete_skips_scheduled_rooms(client: TestClient):
+    sv_h = auth_header(client, "sv_minhanh")
+    off_h = auth_header(client, "officer01")
+
+    r1 = client.post(
+        "/api/rooms",
+        headers=off_h,
+        json={"room_code": "BULK-1", "building": "Tòa Z", "capacity": 30, "room_type": "classroom"},
+    ).json()
+    r2 = client.post(
+        "/api/rooms",
+        headers=off_h,
+        json={"room_code": "BULK-2", "building": "Tòa Z", "capacity": 35, "room_type": "classroom"},
+    ).json()
+    busy = next(r for r in client.get("/api/rooms").json() if r["room_code"] == "B1-204")
+
+    assert client.post("/api/rooms/bulk-delete", headers=sv_h, json={"room_ids": [r1["id"]]}).status_code == 403
+
+    res = client.post(
+        "/api/rooms/bulk-delete",
+        headers=off_h,
+        json={"room_ids": [r1["id"], r2["id"], busy["id"]]},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["deleted_count"] == 2
+    assert set(data["deleted_codes"]) == {"BULK-1", "BULK-2"}
+    assert data["blocked_codes"] == ["B1-204"]
+
+    remaining = {r["room_code"] for r in client.get("/api/rooms").json()}
+    assert "B1-204" in remaining
+    assert "BULK-1" not in remaining
+    assert "BULK-2" not in remaining
+
+
 def test_teacher_template_download_and_import(client: TestClient):
     template = client.get("/api/timetable/template")
     assert template.status_code == 200

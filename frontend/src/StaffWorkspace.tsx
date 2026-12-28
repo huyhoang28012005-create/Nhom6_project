@@ -1202,8 +1202,10 @@ function CatalogTab({
   const [rType, setRType] = useState("classroom");
   const [rEq, setREq] = useState("Máy chiếu, Điều hòa, Wi-Fi");
   const [roomFile, setRoomFile] = useState<File | null>(null);
-  const [roomImportCapacity, setRoomImportCapacity] = useState("40");
   const [importingRooms, setImportingRooms] = useState(false);
+  const [roomSearch, setRoomSearch] = useState("");
+  const [selectedRoomIds, setSelectedRoomIds] = useState<number[]>([]);
+  const [bulkDeletingRooms, setBulkDeletingRooms] = useState(false);
 
   const [cCode, setCCode] = useState("");
   const [cName, setCName] = useState("");
@@ -1406,6 +1408,74 @@ function CatalogTab({
     }
   };
 
+  useEffect(() => {
+    setSelectedRoomIds((prev) => prev.filter((id) => rooms.some((r) => r.id === id)));
+  }, [rooms]);
+
+  const normalizedRoomSearch = roomSearch.trim().toLowerCase();
+  const filteredRooms = normalizedRoomSearch
+    ? rooms.filter((r) =>
+        [r.room_code, r.building, roomTypeLabel(r.room_type), r.equipment || ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(normalizedRoomSearch),
+      )
+    : rooms;
+  const visibleRoomIds = filteredRooms.map((r) => r.id);
+  const allVisibleSelected =
+    visibleRoomIds.length > 0 && visibleRoomIds.every((id) => selectedRoomIds.includes(id));
+
+  const toggleSelectAllVisibleRooms = () => {
+    if (allVisibleSelected) {
+      setSelectedRoomIds((prev) => prev.filter((id) => !visibleRoomIds.includes(id)));
+    } else {
+      setSelectedRoomIds((prev) => Array.from(new Set([...prev, ...visibleRoomIds])));
+    }
+  };
+
+  const toggleRoomSelection = (id: number) => {
+    setSelectedRoomIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const bulkDeleteSelectedRooms = async () => {
+    if (selectedRoomIds.length === 0) return;
+    if (!online) {
+      flash("a", "Chức năng xóa phòng cần kết nối Backend");
+      return;
+    }
+    const sampleCodes = rooms
+      .filter((r) => selectedRoomIds.includes(r.id))
+      .slice(0, 5)
+      .map((r) => r.room_code)
+      .join(", ");
+    if (
+      !window.confirm(
+        `Xóa ${selectedRoomIds.length} phòng học đã chọn (${sampleCodes}${selectedRoomIds.length > 5 ? "…" : ""})?\n\nCác phòng đang có lịch trong thời khóa biểu sẽ tự động được bỏ qua. Không thể hoàn tác.`,
+      )
+    ) {
+      return;
+    }
+    setBulkDeletingRooms(true);
+    try {
+      const res = await apiFetch<{
+        deleted_count: number;
+        blocked_codes: string[];
+        message: string;
+      }>("/api/rooms/bulk-delete", {
+        method: "POST",
+        body: JSON.stringify({ room_ids: selectedRoomIds }),
+      });
+      setSelectedRoomIds([]);
+      await onReload();
+      await loadHistory();
+      flash(res.blocked_codes.length > 0 ? "a" : "g", res.message);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể xóa các phòng đã chọn");
+    } finally {
+      setBulkDeletingRooms(false);
+    }
+  };
+
   const removeRoom = async (id: number, code: string) => {
     try {
       await apiFetch(`/api/rooms/${id}`, { method: "DELETE" });
@@ -1426,28 +1496,20 @@ function CatalogTab({
       flash("a", "Chức năng import phòng cần kết nối Backend");
       return;
     }
-    const capacity = Number(roomImportCapacity);
-    if (!Number.isInteger(capacity) || capacity <= 0) {
-      flash("a", "Sức chứa mặc định phải là số nguyên dương");
-      return;
-    }
-
     setImportingRooms(true);
     try {
       const formData = new FormData();
       formData.append("file", roomFile);
-      formData.append("capacity", String(capacity));
       const result = await apiFetch<{
         imported_count: number;
         skipped_count: number;
-        capacity: number;
       }>("/api/rooms/import", { method: "POST", body: formData });
       setRoomFile(null);
       await onReload();
       await loadHistory();
       flash(
         "g",
-        `Đã nhập ${result.imported_count} phòng (mặc định ${result.capacity} chỗ/phòng nếu tệp để trống); bỏ qua ${result.skipped_count} mã đã có`,
+        `Đã nhập ${result.imported_count} phòng học; bỏ qua ${result.skipped_count} mã đã có`,
       );
     } catch (err) {
       flash("r", err instanceof Error ? err.message : "Không thể nhập danh sách phòng");
@@ -1550,25 +1612,15 @@ function CatalogTab({
             <h2 className="font-semibold">Nhập danh sách phòng VJU</h2>
             <p className="text-sm text-mute">
               Chọn file có worksheet <b>Du lieu</b>. Hỗ trợ đọc thêm 2 cột tùy chọn <b>Sức chứa</b> (<code>suc_chua</code> / <code>capacity</code>) và{" "}
-              <b>Thiết bị</b> (<code>thiet_bi</code> / <code>equipment</code>); nếu tệp không có hoặc ô để trống, hệ thống sẽ dùng sức chứa mặc định bên dưới. Mã phòng đã tồn tại sẽ được giữ nguyên.
+              <b>Thiết bị</b> (<code>thiet_bi</code> / <code>equipment</code>). Mã phòng đã tồn tại sẽ được giữ nguyên.
             </p>
-            <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto]">
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
               <Field label="File danh sách phòng (.xlsx)">
                 <input
                   type="file"
                   accept=".xlsx"
                   className={`${inp} h-auto py-2`}
                   onChange={(event) => setRoomFile(event.target.files?.[0] || null)}
-                />
-              </Field>
-              <Field label="Sức chứa mặc định">
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  className={inp}
-                  value={roomImportCapacity}
-                  onChange={(event) => setRoomImportCapacity(event.target.value)}
                 />
               </Field>
               <div className="flex items-end">
@@ -1580,9 +1632,50 @@ function CatalogTab({
           </Card>
 
           <Card className="overflow-x-auto !p-0">
-            <table className="w-full min-w-[700px] text-left text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4">
+              <div className="flex flex-1 flex-wrap items-center gap-2 min-w-[240px]">
+                <input
+                  className={`${inp} max-w-md`}
+                  value={roomSearch}
+                  onChange={(e) => setRoomSearch(e.target.value)}
+                  placeholder="Tìm nhanh theo mã phòng, tòa nhà, loại phòng hoặc thiết bị…"
+                />
+                <Chip t="b">
+                  Hiển thị {filteredRooms.length}/{rooms.length} phòng
+                </Chip>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedRoomIds.length > 0 && (
+                  <>
+                    <Btn v="g" className="!h-9 !px-3 !text-xs" onClick={() => setSelectedRoomIds([])}>
+                      Bỏ chọn
+                    </Btn>
+                    <Btn
+                      v="s"
+                      loading={bulkDeletingRooms}
+                      onClick={bulkDeleteSelectedRooms}
+                      className="!h-9 !border-red-300 !bg-red-50 !px-3 !text-xs !text-red-700 hover:!bg-red-100"
+                    >
+                      <I n="trash" s={14} />
+                      Xóa đã chọn ({selectedRoomIds.length})
+                    </Btn>
+                  </>
+                )}
+              </div>
+            </div>
+            <table className="w-full min-w-[740px] text-left text-sm">
               <thead className="bg-soft text-xs uppercase text-mute">
                 <tr>
+                  <th className="w-11 px-4 py-3">
+                    <input
+                      type="checkbox"
+                      aria-label="Chọn tất cả phòng đang hiển thị"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisibleRooms}
+                      disabled={filteredRooms.length === 0}
+                      className="size-4 accent-navy"
+                    />
+                  </th>
                   <th className="px-4 py-3">Mã phòng</th>
                   <th className="px-4 py-3">Tòa nhà</th>
                   <th className="px-4 py-3">Loại phòng</th>
@@ -1592,29 +1685,52 @@ function CatalogTab({
                 </tr>
               </thead>
               <tbody>
-                {rooms.map((r) => (
-                  <tr key={r.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 font-semibold text-navy">{r.room_code}</td>
-                    <td className="px-4 py-3">{r.building}</td>
-                    <td className="px-4 py-3">{roomTypeLabel(r.room_type)}</td>
-                    <td className="px-4 py-3">{r.capacity} chỗ</td>
-                    <td className="px-4 py-3 text-xs text-mute">{r.equipment || "—"}</td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => openEditRoom(r)}>
-                          Sửa
-                        </Btn>
-                        <button
-                          onClick={() => removeRoom(r.id, r.room_code)}
-                          className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
-                          title="Xóa phòng"
-                        >
-                          <I n="trash" s={16} />
-                        </button>
-                      </div>
+                {filteredRooms.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-6">
+                      <Empty
+                        t="Không tìm thấy phòng phù hợp"
+                        d="Thử đổi từ khóa tìm kiếm hoặc thêm phòng học mới."
+                      />
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredRooms.map((r) => {
+                    const checked = selectedRoomIds.includes(r.id);
+                    return (
+                      <tr key={r.id} className={`border-t border-slate-100 ${checked ? "bg-blue-50/40" : ""}`}>
+                        <td className="px-4 py-3">
+                          <input
+                            type="checkbox"
+                            aria-label={`Chọn phòng ${r.room_code}`}
+                            checked={checked}
+                            onChange={() => toggleRoomSelection(r.id)}
+                            className="size-4 accent-navy"
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-navy">{r.room_code}</td>
+                        <td className="px-4 py-3">{r.building}</td>
+                        <td className="px-4 py-3">{roomTypeLabel(r.room_type)}</td>
+                        <td className="px-4 py-3">{r.capacity} chỗ</td>
+                        <td className="px-4 py-3 text-xs text-mute">{r.equipment || "—"}</td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Btn v="s" className="!h-8 !px-3 !text-xs" onClick={() => openEditRoom(r)}>
+                              Sửa
+                            </Btn>
+                            <button
+                              onClick={() => removeRoom(r.id, r.room_code)}
+                              className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
+                              title="Xóa phòng"
+                            >
+                              <I n="trash" s={16} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </Card>

@@ -17,6 +17,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -610,6 +611,72 @@ def delete_room(
     db.commit()
 
     return {"message": "Đã xóa phòng học thành công"}
+
+
+class RoomBulkDeleteRequest(BaseModel):
+    room_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+@app.post("/api/rooms/bulk-delete", summary="Xóa nhiều phòng học đã chọn (bỏ qua phòng đang có lịch)")
+def bulk_delete_rooms(
+    body: RoomBulkDeleteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    unique_ids = list(dict.fromkeys(body.room_ids))
+    rooms = db.query(Room).filter(Room.id.in_(unique_ids)).all()
+    if not rooms:
+        return {
+            "deleted_count": 0,
+            "deleted_codes": [],
+            "blocked_codes": [],
+            "message": "Không tìm thấy phòng học nào để xóa",
+        }
+
+    scheduled_room_ids = {
+        row[0]
+        for row in db.query(TimetableSession.room_id)
+        .filter(TimetableSession.room_id.in_([r.id for r in rooms]))
+        .distinct()
+        .all()
+    }
+
+    deleted_codes: list[str] = []
+    blocked_codes: list[str] = []
+    for room in rooms:
+        if room.id in scheduled_room_ids:
+            blocked_codes.append(room.room_code)
+            continue
+        code = room.room_code
+        summary = f"{room.building} · {room.capacity} chỗ · {room.room_type}"
+        db.delete(room)
+        db.add(
+            CatalogHistory(
+                entity_type="ROOM",
+                action="DELETE",
+                target_code=code,
+                summary=summary,
+                actor_name=current_user.full_name,
+                actor_role=current_user.role,
+            )
+        )
+        deleted_codes.append(code)
+
+    db.commit()
+    return {
+        "deleted_count": len(deleted_codes),
+        "deleted_codes": deleted_codes,
+        "blocked_codes": blocked_codes,
+        "message": (
+            f"Đã xóa {len(deleted_codes)} phòng học"
+            + (
+                f"; bỏ qua {len(blocked_codes)} phòng đang có lịch: {', '.join(blocked_codes[:5])}"
+                + ("…" if len(blocked_codes) > 5 else "")
+                if blocked_codes
+                else ""
+            )
+        ),
+    }
 
 
 # ==========================================
