@@ -189,12 +189,18 @@ def run_allocation(
                 updated = db.query(TimetableSession).filter(
                     TimetableSession.id == p.session_id,
                     TimetableSession.room_id.is_(None),
-                ).update({TimetableSession.room_id: p.room_id})
+                ).update({
+                    TimetableSession.room_id: p.room_id,
+                    TimetableSession.is_published: False,
+                    TimetableSession.published_at: None,
+                })
                 if not updated:
                     db.rollback()
                     raise HTTPException(status_code=409, detail="Lịch vừa thay đổi. Vui lòng chọn lại.")
             else:
                 by_id[p.session_id].room_id = p.room_id
+                by_id[p.session_id].is_published = False
+                by_id[p.session_id].published_at = None
 
         try:
             db.commit()

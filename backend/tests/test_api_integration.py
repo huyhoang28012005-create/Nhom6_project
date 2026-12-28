@@ -1549,6 +1549,23 @@ def test_draft_and_publish_timetable_workflow(client: TestClient):
     assert any(n["category"] == "Công bố TKB" for n in notifs)
 
 
+def test_auto_allocate_marks_assigned_sessions_as_draft_for_publish(client: TestClient):
+    off_h = auth_header(client, "officer01")
+    run = client.post("/api/allocation/run", headers=off_h, json={"only_unassigned": True, "apply": True})
+    assert run.status_code == 200
+    assigned_ids = {item["session_id"] for item in run.json()["assigned"]}
+    assert len(assigned_ids) > 0
+
+    staff_sessions = client.get("/api/lookup/timetable?include_drafts=true", headers=off_h).json()["sessions"]
+    for s in staff_sessions:
+        if s["id"] in assigned_ids:
+            assert s["is_published"] is False
+
+    pub = client.post("/api/timetable/publish", headers=off_h)
+    assert pub.status_code == 200
+    assert pub.json()["published_count"] >= len(assigned_ids)
+
+
 def test_catalog_history_tracks_room_and_class_crud(client: TestClient):
     sv_h = auth_header(client, "sv_minhanh")
     assert client.get("/api/catalog/history", headers=sv_h).status_code == 403

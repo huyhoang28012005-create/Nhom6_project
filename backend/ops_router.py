@@ -1242,15 +1242,15 @@ def seed_demo_dataset(db: Session, reset: bool = False) -> dict[str, Any]:
         TimetableSession(class_id=cm["PHY1100-01"].id, weekday=2, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["A2-305"].id, is_published=True),
         TimetableSession(class_id=cm["INT3110-02"].id, weekday=3, start_time=time(7, 0), end_time=time(9, 30), room_id=rm["A1-201"].id, is_published=True),
         TimetableSession(class_id=cm["ENG1001-03"].id, weekday=4, start_time=time(9, 45), end_time=time(12, 0), room_id=rm["A1-202"].id, is_published=True),
-        # Chờ tự động xếp phòng (room_id=None)
-        TimetableSession(class_id=cm["INT3401-01"].id, weekday=2, start_time=time(9, 45), end_time=time(12, 0), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["INT2204-01"].id, weekday=2, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["INT2204-LAB"].id, weekday=3, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["INT3507-01"].id, weekday=4, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["STA2001-01"].id, weekday=5, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["POL1001-04"].id, weekday=5, start_time=time(9, 45), end_time=time(12, 0), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["INT3110-02"].id, weekday=6, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=True),
-        TimetableSession(class_id=cm["INT2211-02"].id, weekday=4, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=True),
+        # Chờ tự động xếp phòng (room_id=None -> Bản nháp, sẽ sáng nút Lưu & công bố sau khi xếp)
+        TimetableSession(class_id=cm["INT3401-01"].id, weekday=2, start_time=time(9, 45), end_time=time(12, 0), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["INT2204-01"].id, weekday=2, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["INT2204-LAB"].id, weekday=3, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["INT3507-01"].id, weekday=4, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["STA2001-01"].id, weekday=5, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["POL1001-04"].id, weekday=5, start_time=time(9, 45), end_time=time(12, 0), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["INT3110-02"].id, weekday=6, start_time=time(7, 0), end_time=time(9, 30), room_id=None, is_published=False),
+        TimetableSession(class_id=cm["INT2211-02"].id, weekday=4, start_time=time(13, 0), end_time=time(15, 30), room_id=None, is_published=False),
     ]
     db.add_all(demo_sessions)
     db.flush()
