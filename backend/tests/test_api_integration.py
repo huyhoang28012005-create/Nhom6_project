@@ -20,7 +20,7 @@ from sqlalchemy.pool import StaticPool
 from auth import create_access_token
 from database import Base, get_db
 from main import app
-from models import CourseClass
+from models import CourseClass, RoomChangeRequest
 from ops_router import seed_demo_dataset
 
 
@@ -1786,3 +1786,54 @@ def test_delete_user_protects_admin_and_self(client: TestClient):
     remaining = {u["username"] for u in client.get("/api/auth/users", headers=adm_h).json()}
     assert "admin" in remaining
     assert not ({"officer01", "gv_an", "sv_minhanh"} & remaining)
+
+
+def test_timetable_sessions_bulk_delete_cleans_requests_and_preserves_catalog(client: TestClient):
+    sv_h = auth_header(client, "sv_minhanh")
+    off_h = auth_header(client, "officer01")
+
+    sessions_before = client.get("/api/lookup/timetable?include_drafts=true", headers=off_h).json()["sessions"]
+    published = next(s for s in sessions_before if s["is_published"])
+    draft = next(s for s in sessions_before if not s["is_published"])
+    rooms_before = {r["id"] for r in client.get("/api/rooms").json()}
+    classes_before = {c["id"] for c in client.get("/api/classes").json()}
+
+    # Sinh viên bị chặn 403
+    assert (
+        client.post(
+            "/api/timetable/sessions/bulk-delete",
+            headers=sv_h,
+            json={"session_ids": [draft["id"]]},
+        ).status_code
+        == 403
+    )
+
+    # Xóa 1 buổi Chính thức (có thể gắn yêu cầu đổi phòng) + 1 buổi Nháp
+    res = client.post(
+        "/api/timetable/sessions/bulk-delete",
+        headers=off_h,
+        json={"session_ids": [published["id"], draft["id"], draft["id"]]},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["deleted_count"] == 2
+    assert body["deleted_published_count"] == 1
+    assert body["deleted_draft_count"] == 1
+    assert set(body["deleted_ids"]) == {published["id"], draft["id"]}
+
+    remaining_ids = {s["id"] for s in client.get("/api/timetable/sessions").json()}
+    assert published["id"] not in remaining_ids
+    assert draft["id"] not in remaining_ids
+
+    # Dọn sạch yêu cầu đổi phòng tham chiếu tới các buổi đã xóa
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        leftover_reqs = (
+            db.query(RoomChangeRequest)
+            .filter(RoomChangeRequest.session_id.in_([published["id"], draft["id"]]))
+            .count()
+        )
+        assert leftover_reqs == 0
+
+    # Phòng học và lớp học phần gốc được giữ nguyên
+    assert {r["id"] for r in client.get("/api/rooms").json()} == rooms_before
+    assert {c["id"] for c in client.get("/api/classes").json()} == classes_before

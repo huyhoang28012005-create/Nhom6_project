@@ -45,7 +45,7 @@ from teacher_timetable_service import (
     read_teacher_timetable_excel,
     render_teacher_timetable_export,
 )
-from models import CatalogHistory, CourseClass, ExportHistory, Notification, Room, RoomBooking, TimetableSession
+from models import CatalogHistory, CourseClass, ExportHistory, Notification, Room, RoomBooking, RoomChangeRequest, TimetableSession
 from room_import_service import read_room_catalog_excel
 from ops_router import (
     WEEKDAY_LABELS,
@@ -986,9 +986,70 @@ def delete_timetable_session(
     if session is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy buổi học")
 
+    db.query(RoomChangeRequest).filter(RoomChangeRequest.session_id == session_id).delete(
+        synchronize_session=False
+    )
     db.delete(session)
     db.commit()
     return {"message": "Đã xóa buổi học thành công"}
+
+
+class TimetableSessionBulkDeleteRequest(BaseModel):
+    session_ids: list[int] = Field(min_length=1, max_length=2000)
+
+
+@app.post(
+    "/api/timetable/sessions/bulk-delete",
+    summary="Xóa nhiều buổi học đã chọn khỏi thời khóa biểu (không xóa phòng hay lớp học phần)",
+)
+def bulk_delete_timetable_sessions(
+    body: TimetableSessionBulkDeleteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    unique_ids = list(dict.fromkeys(body.session_ids))
+    sessions_to_delete = (
+        db.query(TimetableSession)
+        .filter(TimetableSession.id.in_(unique_ids))
+        .all()
+    )
+    if not sessions_to_delete:
+        return {
+            "deleted_count": 0,
+            "deleted_ids": [],
+            "deleted_published_count": 0,
+            "deleted_draft_count": 0,
+            "message": "Không tìm thấy buổi học nào để xóa",
+        }
+
+    found_ids = [s.id for s in sessions_to_delete]
+    deleted_published_count = sum(1 for s in sessions_to_delete if s.is_published)
+    deleted_draft_count = len(sessions_to_delete) - deleted_published_count
+
+    db.query(RoomChangeRequest).filter(
+        RoomChangeRequest.session_id.in_(found_ids)
+    ).delete(synchronize_session=False)
+    db.query(TimetableSession).filter(
+        TimetableSession.id.in_(found_ids)
+    ).delete(synchronize_session=False)
+    db.commit()
+
+    details: list[str] = []
+    if deleted_draft_count:
+        details.append(f"{deleted_draft_count} bản nháp")
+    if deleted_published_count:
+        details.append(f"{deleted_published_count} buổi chính thức")
+
+    return {
+        "deleted_count": len(found_ids),
+        "deleted_ids": found_ids,
+        "deleted_published_count": deleted_published_count,
+        "deleted_draft_count": deleted_draft_count,
+        "message": (
+            f"Đã xóa {len(found_ids)} buổi học"
+            + (f" ({', '.join(details)})" if details else "")
+        ),
+    }
 
 
 # ==========================================

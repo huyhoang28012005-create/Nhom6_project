@@ -433,6 +433,8 @@ function AssignTab({
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
   const [onlyFreeFilter, setOnlyFreeFilter] = useState<boolean>(true);
   const [savingManual, setSavingManual] = useState(false);
+  const [selectedTableSessionIds, setSelectedTableSessionIds] = useState<number[]>([]);
+  const [bulkDeletingSessions, setBulkDeletingSessions] = useState(false);
 
   // null means all pending sessions; an empty selection must never mean "all".
   const [selection, setSelection] = useState<number[] | null>(null);
@@ -443,6 +445,78 @@ function AssignTab({
   const publishedCount = sessions.length - draftSessions.length;
   const targetIds = selection === null ? null : pending.filter((s) => selection.includes(s.id)).map((s) => s.id);
   const targetCount = targetIds?.length ?? unassignedCount;
+
+  useEffect(() => {
+    setSelectedTableSessionIds((prev) => prev.filter((id) => sessions.some((s) => s.id === id)));
+  }, [sessions]);
+
+  const visibleSessionIds = sessions.map((s) => s.id);
+  const allVisibleSessionsSelected =
+    visibleSessionIds.length > 0 && visibleSessionIds.every((id) => selectedTableSessionIds.includes(id));
+
+  const toggleSelectAllVisibleSessions = () => {
+    if (allVisibleSessionsSelected) {
+      setSelectedTableSessionIds((prev) => prev.filter((id) => !visibleSessionIds.includes(id)));
+    } else {
+      setSelectedTableSessionIds((prev) => Array.from(new Set([...prev, ...visibleSessionIds])));
+    }
+  };
+
+  const toggleTableSessionSelection = (id: number) => {
+    setSelectedTableSessionIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const bulkDeleteSelectedSessions = async () => {
+    if (selectedTableSessionIds.length === 0) return;
+    if (!online) {
+      flash("a", "Chức năng xóa buổi học cần kết nối Backend");
+      return;
+    }
+    const chosen = sessions.filter((s) => selectedTableSessionIds.includes(s.id));
+    const publishedChosenCount = chosen.filter((s) => s.is_published !== false).length;
+    const sampleLabels = chosen
+      .slice(0, 5)
+      .map((s) => `${s.class_code} (${s.weekday_label}, ${s.shift_label})`)
+      .join(", ");
+    const warningPublished =
+      publishedChosenCount > 0
+        ? `\n\nLưu ý: Có ${publishedChosenCount} buổi đang ở trạng thái Chính thức — Giảng viên và Sinh viên sẽ không còn thấy các buổi này.`
+        : "";
+    if (
+      !window.confirm(
+        `Xóa ${chosen.length} buổi học đã chọn (${sampleLabels}${chosen.length > 5 ? "…" : ""})?${warningPublished}\n\nChỉ xóa các buổi khỏi lịch đã xếp (không xóa phòng học hay lớp học phần). Không thể hoàn tác.`,
+      )
+    ) {
+      return;
+    }
+    setBulkDeletingSessions(true);
+    try {
+      const res = await apiFetch<{
+        deleted_count: number;
+        deleted_ids: number[];
+        deleted_published_count: number;
+        deleted_draft_count: number;
+        message: string;
+      }>("/api/timetable/sessions/bulk-delete", {
+        method: "POST",
+        body: JSON.stringify({ session_ids: selectedTableSessionIds }),
+      });
+      const deletedSet = new Set(res.deleted_ids);
+      setSelectedTableSessionIds([]);
+      setSelection((prev) => (prev === null ? null : prev.filter((id) => !deletedSet.has(id))));
+      setLastAutoAssigned((prev) => {
+        if (!prev) return null;
+        const remaining = prev.filter((item) => !deletedSet.has(item.session_id));
+        return remaining.length > 0 ? remaining : null;
+      });
+      await onReload();
+      flash(res.deleted_count > 0 ? "g" : "a", res.message);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể xóa các buổi học đã chọn");
+    } finally {
+      setBulkDeletingSessions(false);
+    }
+  };
 
   const publishTimetable = async () => {
     if (!online) {
@@ -830,9 +904,40 @@ function AssignTab({
         </Card>
       ) : (
         <Card className="overflow-x-auto !p-0">
-          <table className="w-full min-w-[820px] text-left text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+            <Chip t="b">Hiển thị {sessions.length} buổi học</Chip>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedTableSessionIds.length > 0 && (
+                <>
+                  <Btn v="g" className="!h-9 !px-3 !text-xs" onClick={() => setSelectedTableSessionIds([])}>
+                    Bỏ chọn
+                  </Btn>
+                  <Btn
+                    v="s"
+                    loading={bulkDeletingSessions}
+                    onClick={bulkDeleteSelectedSessions}
+                    className="!h-9 !border-red-300 !bg-red-50 !px-3 !text-xs !text-red-700 hover:!bg-red-100"
+                  >
+                    <I n="trash" s={14} />
+                    Xóa đã chọn ({selectedTableSessionIds.length})
+                  </Btn>
+                </>
+              )}
+            </div>
+          </div>
+          <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="bg-soft text-xs uppercase text-mute">
               <tr>
+                <th className="w-11 px-4 py-3">
+                  <input
+                    type="checkbox"
+                    aria-label="Chọn tất cả buổi học đang hiển thị"
+                    checked={allVisibleSessionsSelected}
+                    onChange={toggleSelectAllVisibleSessions}
+                    disabled={sessions.length === 0}
+                    className="size-4 accent-navy"
+                  />
+                </th>
                 <th className="px-4 py-3">Mã lớp</th>
                 <th className="px-4 py-3">Môn học</th>
                 <th className="px-4 py-3">Giảng viên</th>
@@ -843,42 +948,65 @@ function AssignTab({
               </tr>
             </thead>
             <tbody>
-              {sessions.map((s) => (
-                <tr key={s.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 font-semibold text-navy">{s.class_code}</td>
-                  <td className="px-4 py-3">{s.course_name}</td>
-                  <td className="px-4 py-3">{s.lecturer}</td>
-                  <td className="px-4 py-3 text-xs">
-                    <b>{s.student_count} SV</b> · {roomTypeLabel(s.required_room_type)}
-                    {s.required_equipment && <span className="block text-mute">{s.required_equipment}</span>}
-                  </td>
-                  <td className="px-4 py-3">
-                    {s.weekday_label} · {s.shift_label}
-                    <span className="block text-xs text-mute">{s.time_range}</span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {s.room_code ? (
-                        <Chip t={s.status === "OVERLOADED" ? "y" : "g"}>
-                          {s.room_code} ({s.room_capacity} chỗ)
-                        </Chip>
-                      ) : (
-                        <Chip t="x">Chờ xếp phòng</Chip>
-                      )}
-                      {s.is_published === false ? (
-                        <Chip t="y">Nháp</Chip>
-                      ) : (
-                        <Chip t="b">Chính thức</Chip>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <Btn v="s" className="!h-9 !px-3 !text-xs" onClick={() => openManualModal(s)}>
-                      Đổi phòng
-                    </Btn>
+              {sessions.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-6">
+                    <Empty
+                      t="Chưa có buổi học nào"
+                      d="Hãy import file thời khóa biểu để bắt đầu xếp phòng."
+                    />
                   </td>
                 </tr>
-              ))}
+              ) : (
+                sessions.map((s) => {
+                  const checked = selectedTableSessionIds.includes(s.id);
+                  return (
+                    <tr key={s.id} className={`border-t border-slate-100 ${checked ? "bg-blue-50/40" : ""}`}>
+                      <td className="px-4 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn buổi ${s.class_code} ${s.weekday_label} ${s.shift_label}`}
+                          checked={checked}
+                          onChange={() => toggleTableSessionSelection(s.id)}
+                          className="size-4 accent-navy"
+                        />
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-navy">{s.class_code}</td>
+                      <td className="px-4 py-3">{s.course_name}</td>
+                      <td className="px-4 py-3">{s.lecturer}</td>
+                      <td className="px-4 py-3 text-xs">
+                        <b>{s.student_count} SV</b> · {roomTypeLabel(s.required_room_type)}
+                        {s.required_equipment && <span className="block text-mute">{s.required_equipment}</span>}
+                      </td>
+                      <td className="px-4 py-3">
+                        {s.weekday_label} · {s.shift_label}
+                        <span className="block text-xs text-mute">{s.time_range}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {s.room_code ? (
+                            <Chip t={s.status === "OVERLOADED" ? "y" : "g"}>
+                              {s.room_code} ({s.room_capacity} chỗ)
+                            </Chip>
+                          ) : (
+                            <Chip t="x">Chờ xếp phòng</Chip>
+                          )}
+                          {s.is_published === false ? (
+                            <Chip t="y">Nháp</Chip>
+                          ) : (
+                            <Chip t="b">Chính thức</Chip>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <Btn v="s" className="!h-9 !px-3 !text-xs" onClick={() => openManualModal(s)}>
+                          Đổi phòng
+                        </Btn>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </Card>
