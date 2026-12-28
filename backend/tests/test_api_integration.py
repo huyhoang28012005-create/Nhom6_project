@@ -1566,6 +1566,41 @@ def test_auto_allocate_marks_assigned_sessions_as_draft_for_publish(client: Test
     assert pub.json()["published_count"] >= len(assigned_ids)
 
 
+def test_undo_last_auto_allocation_reverts_only_draft_matches(client: TestClient):
+    off_h = auth_header(client, "officer01")
+    sv_h = auth_header(client, "sv_minhanh")
+
+    run = client.post("/api/allocation/run", headers=off_h, json={"only_unassigned": True, "apply": True})
+    assert run.status_code == 200
+    assigned = run.json()["assigned"]
+    assert len(assigned) > 0
+    items = [{"session_id": p["session_id"], "room_id": p["room_id"]} for p in assigned]
+
+    # Sinh viên bị chặn 403
+    assert client.post("/api/allocation/undo", headers=sv_h, json={"items": items}).status_code == 403
+
+    # Hoàn tác các buổi nháp vừa xếp -> toàn bộ về room_id = None
+    undo = client.post("/api/allocation/undo", headers=off_h, json={"items": items})
+    assert undo.status_code == 200, undo.text
+    assert undo.json()["reverted_count"] == len(items)
+
+    sessions = client.get("/api/lookup/timetable?include_drafts=true", headers=off_h).json()["sessions"]
+    by_id = {s["id"]: s for s in sessions}
+    for item in items:
+        assert by_id[item["session_id"]]["room_id"] is None
+
+    # Buổi đã công bố KHÔNG bị hoàn tác
+    published = next(s for s in sessions if s["is_published"] and s["room_id"] is not None)
+    skip = client.post(
+        "/api/allocation/undo",
+        headers=off_h,
+        json={"items": [{"session_id": published["id"], "room_id": published["room_id"]}]},
+    )
+    assert skip.status_code == 200
+    assert skip.json()["reverted_count"] == 0
+    assert skip.json()["skipped_count"] == 1
+
+
 def test_catalog_history_tracks_room_and_class_crud(client: TestClient):
     sv_h = auth_header(client, "sv_minhanh")
     assert client.get("/api/catalog/history", headers=sv_h).status_code == 403

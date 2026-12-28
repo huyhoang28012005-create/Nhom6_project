@@ -57,6 +57,15 @@ class ValidateRequest(BaseModel):
     room_id: int = Field(gt=0)
 
 
+class UndoItem(BaseModel):
+    session_id: int = Field(gt=0)
+    room_id: int = Field(gt=0)
+
+
+class UndoRequest(BaseModel):
+    items: list[UndoItem] = Field(min_length=1, max_length=500)
+
+
 # ---------- Chuyển ORM -> DTO ----------
 
 def _room_dto(r: Room) -> RoomDTO:
@@ -210,6 +219,39 @@ def run_allocation(
             raise HTTPException(status_code=409, detail="Kết quả xếp vi phạm ràng buộc database")
 
     return _result_json(result, applied)
+
+
+@allocation_router.post("/undo", summary="Hoàn tác kết quả xếp phòng tự động vừa chạy (chỉ áp dụng cho Bản nháp)")
+def undo_last_allocation(
+    body: UndoRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    reverted = 0
+    skipped = 0
+    for item in body.items:
+        updated = (
+            db.query(TimetableSession)
+            .filter(
+                TimetableSession.id == item.session_id,
+                TimetableSession.room_id == item.room_id,
+                TimetableSession.is_published.is_(False),
+            )
+            .update({TimetableSession.room_id: None}, synchronize_session=False)
+        )
+        if updated:
+            reverted += 1
+        else:
+            skipped += 1
+    db.commit()
+    return {
+        "reverted_count": reverted,
+        "skipped_count": skipped,
+        "message": (
+            f"Đã hủy xếp phòng cho {reverted} buổi học về trạng thái Chờ xếp phòng"
+            + (f" (bỏ qua {skipped} buổi đã công bố hoặc đã thay đổi)." if skipped else ".")
+        ),
+    }
 
 
 @allocation_router.post("/validate")

@@ -426,6 +426,8 @@ function AssignTab({
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [allocating, setAllocating] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [lastAutoAssigned, setLastAutoAssigned] = useState<Array<{ session_id: number; room_id: number }> | null>(null);
   const [allocReport, setAllocReport] = useState<(AllocationRunResponse & { preview: boolean }) | null>(null);
   const [editing, setEditing] = useState<EnrichedSession | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
@@ -460,6 +462,7 @@ function AssignTab({
         draft_unassigned_count: number;
         message: string;
       }>("/api/timetable/publish", { method: "POST" });
+      if (res.published_count > 0) setLastAutoAssigned(null);
       await onReload();
       flash(res.published_count > 0 ? "g" : "a", res.message);
     } catch (err) {
@@ -482,6 +485,9 @@ function AssignTab({
       });
       setAllocReport({ ...res, preview: !applyToDb });
       if (applyToDb) {
+        if (res.applied && res.assigned.length > 0) {
+          setLastAutoAssigned(res.assigned.map((p) => ({ session_id: p.session_id, room_id: p.room_id })));
+        }
         await onReload();
         flash(
           res.summary.assigned < res.summary.total ? "a" : "g",
@@ -496,6 +502,39 @@ function AssignTab({
       flash("r", err instanceof Error ? err.message : "Lỗi chạy thuật toán xếp phòng");
     } finally {
       setAllocating(false);
+    }
+  };
+
+  const undoLastRun = async () => {
+    if (!lastAutoAssigned || lastAutoAssigned.length === 0) return;
+    if (!online) {
+      flash("a", "Chức năng hoàn tác cần kết nối Backend");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Hủy kết quả xếp phòng tự động vừa rồi (${lastAutoAssigned.length} buổi)?\n\nCác buổi này (nếu vẫn đang ở Bản nháp) sẽ quay về trạng thái Chờ xếp phòng.`,
+      )
+    ) {
+      return;
+    }
+    setUndoing(true);
+    try {
+      const res = await apiFetch<{ reverted_count: number; skipped_count: number; message: string }>(
+        "/api/allocation/undo",
+        {
+          method: "POST",
+          body: JSON.stringify({ items: lastAutoAssigned }),
+        },
+      );
+      setLastAutoAssigned(null);
+      setAllocReport(null);
+      await onReload();
+      flash(res.reverted_count > 0 ? "g" : "a", res.message);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể hủy kết quả xếp phòng vừa rồi");
+    } finally {
+      setUndoing(false);
     }
   };
 
@@ -580,6 +619,18 @@ function AssignTab({
             <I n="bolt" s={18} />
             Tự động xếp phòng ({targetCount} buổi)
           </Btn>
+          {lastAutoAssigned && lastAutoAssigned.length > 0 && (
+            <Btn
+              v="s"
+              disabled={undoing || allocating || publishing}
+              loading={undoing}
+              onClick={undoLastRun}
+              className="!border-red-300 !bg-red-50 !text-red-700 hover:!bg-red-100"
+            >
+              <I n="hist" s={16} />
+              Hủy xếp vừa rồi ({lastAutoAssigned.length})
+            </Btn>
+          )}
           <Btn
             disabled={publishing || readyToPublish.length === 0}
             loading={publishing}
