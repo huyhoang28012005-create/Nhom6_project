@@ -79,6 +79,7 @@ def test_exports_using_teacher_template_layout():
         course_name="Nhập môn Công nghệ thông tin",
         class_code="INT101-01",
         student_count=45,
+        required_equipment="Máy chiếu, micro",
         lecturer="Nguyễn Văn An",
         teacher_metadata='{"course_code":"INT101","credits":3,"cohort":"K66","program":"CNTT"}',
     )
@@ -150,6 +151,7 @@ def test_csv_export_can_be_imported_back_using_teacher_template():
         course_name="Nhập môn Công nghệ thông tin",
         class_code="INT101-01",
         student_count=45,
+        required_equipment="Máy chiếu, micro",
         lecturer="Nguyễn Văn An",
         teacher_metadata=json.dumps({
             "course_code": "INT101",
@@ -197,6 +199,7 @@ def test_csv_export_can_be_imported_back_using_teacher_template():
     assert row["weekday"] == 2
     assert row["start_time"] == "07:00:00"
     assert row["end_time"] == "09:30:00"
+    assert row["required_equipment"] == "Máy chiếu, micro"
 
     class_metadata = json.loads(row["_teacher_class_metadata_json"])
     session_metadata = json.loads(row["_teacher_session_metadata_json"])
@@ -206,7 +209,56 @@ def test_csv_export_can_be_imported_back_using_teacher_template():
     assert session_metadata["teaching_location"] == "Mỹ Đình"
     assert session_metadata["notes"] == "Kiểm thử CSV"
 
+def test_xlsx_export_import_preserves_required_equipment():
+    db = FakeDB()
 
+    course = SimpleNamespace(
+        course_name="Nhập môn Công nghệ thông tin",
+        class_code="INT101-01",
+        student_count=45,
+        required_equipment="Máy chiếu, micro",
+        lecturer="Nguyễn Văn An",
+        teacher_metadata=json.dumps({
+            "course_code": "INT101",
+            "credits": 3,
+            "cohort": "K66",
+            "program": "CNTT",
+        }, ensure_ascii=False),
+    )
+
+    session = SimpleNamespace(
+        weekday=2,
+        start_time=time(7, 0),
+        end_time=time(9, 30),
+        teacher_metadata=json.dumps({
+            "period_start": 1,
+            "period_end": 3,
+            "notes": "Kiểm thử Excel",
+        }, ensure_ascii=False),
+    )
+
+    payload, _, filename = render_teacher_timetable_export(
+        [(session, course, None)],
+        db,
+        fmt="xlsx",
+    )
+
+    # Kiểm tra trực tiếp dữ liệu trong file Excel.
+    workbook = load_workbook(BytesIO(payload))
+    worksheet = workbook.worksheets[0]
+
+    assert worksheet["W3"].value == 23
+    assert worksheet["W4"].value == "Máy chiếu, micro"
+
+    workbook.close()
+
+    # Kiểm tra nhập lại file Excel có giữ được yêu cầu thiết bị.
+    result = read_teacher_timetable_excel(payload, filename, db)
+
+    assert result is not None
+    assert result["errors"] == []
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["required_equipment"] == "Máy chiếu, micro"
 def test_legacy_cams_csv_is_not_mistaken_for_teacher_csv():
     legacy_csv = (
         "class_code,course_name,lecturer,student_count,weekday,"

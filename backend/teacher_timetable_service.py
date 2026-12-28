@@ -24,15 +24,16 @@ TEACHER_SHEET_NAME = "File mẫu"
 ECE_SHEET_NAME = "Giảng dạy HK2"
 HEADER_ROW = 3
 DATA_START_ROW = 4
-COLUMN_COUNT = 22
+LEGACY_COLUMN_COUNT = 22
+COLUMN_COUNT = 23
 
-# A..V theo đúng thứ tự template của thầy.
+# A..W theo đúng thứ tự template của thầy.
 CSV_HEADERS = [
     "Mã học phần", "Tên học phần", "Số tín chỉ", "Mã lớp học phần", "Khóa", "CTĐT",
     "Số sinh viên theo lớp học phần dự kiến", "Thứ", "Tiết đầu", "Tiết cuối",
     "Học hàm, học vị", "Họ và tên giảng viên", "Đơn vị công tác", "Email", "SĐT",
     "Địa điểm giảng dạy", "Hình thức giảng dạy", "Ngôn ngữ giảng dạy", "Yêu cầu đặc biệt khác",
-    "Giảng viên điều phối học phần", "Đơn vị điều phối học phần", "Ghi chú",
+    "Giảng viên điều phối học phần", "Đơn vị điều phối học phần", "Ghi chú","Yêu cầu thiết bị",
 ]
 
 
@@ -432,10 +433,13 @@ def _read_teacher_csv_using_template(
     expected_headers = [
         value.strip().casefold() for value in CSV_HEADERS
     ]
+    legacy_headers = expected_headers[:LEGACY_COLUMN_COUNT]
 
-    # Không phải CSV mẫu giảng viên thì chuyển về parser CAMS cũ.
-    if actual_headers != expected_headers:
+    # Chấp nhận cả CSV mẫu cũ 22 cột và mẫu mới 23 cột.
+    if actual_headers not in (legacy_headers, expected_headers):
         return None
+
+    csv_column_count = len(actual_headers)
 
     if not TEACHER_TEMPLATE_PATH.exists():
         return {
@@ -469,10 +473,13 @@ def _read_teacher_csv_using_template(
             if not any(_clean(value) is not None for value in csv_values):
                 continue
 
-            if len(csv_values) > COLUMN_COUNT:
+            if len(csv_values) > csv_column_count:
                 csv_errors.append({
                     "row": csv_row_number,
-                    "message": "Dòng CSV có nhiều hơn 22 cột."
+                    "message": (
+                        f"Dòng CSV có nhiều hơn {csv_column_count} cột "
+                        "so với tiêu đề."
+                    )
                 })
                 continue
 
@@ -556,21 +563,44 @@ def read_teacher_timetable_excel(file_content: bytes, filename: str, db: Any) ->
             return _read_ece_timetable(ece_ws, db) if ece_ws is not None else None
 
         errors: list[dict[str, Any]] = []
-        number_row = [ws.cell(HEADER_ROW, col).value for col in range(1, COLUMN_COUNT + 1)]
-        expected_numbers = list(range(1, COLUMN_COUNT + 1))
         actual_numbers = []
-        for value in number_row:
+
+        for col in range(1, COLUMN_COUNT + 1):
+            value = ws.cell(HEADER_ROW, col).value
+
             try:
-                actual_numbers.append(int(value))
+                number = int(value)
+                if float(value) != number:
+                    number = None
+                actual_numbers.append(number)
             except (TypeError, ValueError):
                 actual_numbers.append(None)
-        if actual_numbers != expected_numbers:
-            return {"rows": [], "errors": [{"row": HEADER_ROW, "message": "Hàng 3 phải giữ nguyên thứ tự đánh số 1–22 của template thầy."}]}
 
+        if actual_numbers == list(range(1, COLUMN_COUNT + 1)):
+            detected_column_count = COLUMN_COUNT
+
+        elif (
+            actual_numbers[:LEGACY_COLUMN_COUNT]
+            == list(range(1, LEGACY_COLUMN_COUNT + 1))
+            and actual_numbers[LEGACY_COLUMN_COUNT] is None
+        ):
+            detected_column_count = LEGACY_COLUMN_COUNT
+
+        else:
+            return {
+                "rows": [],
+                "errors": [{
+                    "row": HEADER_ROW,
+                    "message": "Cấu trúc template phải có thứ tự cột từ 1 đến 22 hoặc từ 1 đến 23."
+                }]
+            }
         rows: list[dict[str, Any]] = []
         seen_class_codes: dict[str, tuple[Any, ...]] = {}
         for row_num in range(DATA_START_ROW, ws.max_row + 1):
-            values = [ws.cell(row_num, col).value for col in range(1, COLUMN_COUNT + 1)]
+            values = [
+                ws.cell(row_num, col).value
+                for col in range(1, detected_column_count + 1)
+            ]
             if all(_clean(value) is None for value in values):
                 continue
             # Bỏ qua dòng ví dụ nguyên bản của template: chỉ có mã học phần và công thức VLOOKUP,
@@ -650,6 +680,11 @@ def read_teacher_timetable_excel(file_content: bytes, filename: str, db: Any) ->
                     "coordinator_lecturer": _clean(values[19]),
                     "coordinator_unit": _clean(values[20]),
                 }
+                required_equipment = (
+                    _clean(values[22])
+                    if detected_column_count >= 23
+                    else None
+                )
                 session_metadata = {
                     "period_start": first_period,
                     "period_end": last_period,
@@ -669,7 +704,7 @@ def read_teacher_timetable_excel(file_content: bytes, filename: str, db: Any) ->
                     "end_time": end_time.strftime("%H:%M:%S"),
                     "room_code": None,
                     "required_room_type": "classroom",
-                    "required_equipment": None,
+                    "required_equipment": required_equipment,
                     "_teacher_template": True,
                     "_source_row": row_num,
                     "_teacher_class_metadata_json": _metadata_json(class_metadata),
@@ -725,6 +760,7 @@ def render_teacher_timetable_export(
                 session_meta.get("teaching_format", ""), session_meta.get("language", ""),
                 session_meta.get("special_requirements", ""), course_meta.get("coordinator_lecturer", ""),
                 course_meta.get("coordinator_unit", ""), note,
+                getattr(course_class, "required_equipment", None) or "",
             ])
         return stream.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8", "CAMS_timetable_export.csv"
 
@@ -760,6 +796,7 @@ def render_teacher_timetable_export(
             session_meta.get("teaching_format", ""), session_meta.get("language", ""),
             session_meta.get("special_requirements", ""), course_meta.get("coordinator_lecturer", ""),
             course_meta.get("coordinator_unit", ""), note,
+            getattr(course_class, "required_equipment", None) or "",
         ])
 
     template_last_row = ws.max_row

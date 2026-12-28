@@ -257,7 +257,7 @@ def test_teacher_template_download_and_import(client: TestClient):
         "INT101", "Nhập môn CNTT", 3, "INT101-01", "K66", "CNTT", 45,
         2, 1, 3, "TS.", "Nguyễn Văn An", "Khoa CNTT", "an@example.edu.vn",
         "0900000000", "Mỹ Đình", "Trực tiếp", "Tiếng Việt", "Không",
-        "PGS. B", "Khoa CNTT", "Kiểm thử API",
+        "PGS. B", "Khoa CNTT", "Kiểm thử API","Máy chiếu, micro",
     ]
     for column, value in enumerate(values, start=1):
         worksheet.cell(4, column).value = value
@@ -279,6 +279,69 @@ def test_teacher_template_download_and_import(client: TestClient):
     assert response.status_code == 201, response.text
     assert response.json()["imported_count"] == 1
     assert response.json()["warnings"] == []
+        # Kiểm tra yêu cầu thiết bị đã được lưu vào database.
+    classes_response = client.get("/api/classes")
+    assert classes_response.status_code == 200
+
+    imported_class = next(
+        (
+            item for item in classes_response.json()
+            if item["class_code"] == "INT101-01"
+        ),
+        None,
+    )
+
+    assert imported_class is not None
+    assert imported_class["required_equipment"] == "Máy chiếu, micro"
+        # Nhập lại cùng lớp học phần với yêu cầu thiết bị mới.
+    updated_values = list(values)
+
+    # Đổi lịch để không trùng với buổi học vừa nhập.
+    updated_values[7] = 3   # Thứ 3
+    updated_values[8] = 4   # Tiết bắt đầu
+    updated_values[9] = 6   # Tiết kết thúc
+
+    # Dùng giảng viên riêng để tránh xung đột lịch có sẵn.
+    updated_values[11] = "Giảng viên QA Thiết bị W23"
+
+    # Thay đổi yêu cầu thiết bị.
+    updated_values[22] = "Máy chiếu, loa"
+
+    updated_workbook = load_workbook(BytesIO(template.content))
+    updated_worksheet = updated_workbook.worksheets[0]
+
+    for column, value in enumerate(updated_values, start=1):
+        updated_worksheet.cell(4, column).value = value
+
+    updated_buffer = BytesIO()
+    updated_workbook.save(updated_buffer)
+    updated_workbook.close()
+
+    update_response = client.post(
+        "/api/timetable/import",
+        headers=auth_header(client, "officer01"),
+        files={
+            "file": (
+                "teacher_updated.xlsx",
+                updated_buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+
+    assert update_response.status_code == 201, update_response.text
+    assert update_response.json()["imported_count"] == 1
+
+    # Xác nhận yêu cầu thiết bị của lớp cũ đã được cập nhật.
+    updated_classes = client.get("/api/classes")
+    assert updated_classes.status_code == 200
+
+    updated_class = next(
+        item for item in updated_classes.json()
+        if item["class_code"] == "INT101-01"
+    )
+
+    assert updated_class["required_equipment"] == "Máy chiếu, loa"
 
 
 def test_production_disables_demo_reset(client: TestClient, monkeypatch):

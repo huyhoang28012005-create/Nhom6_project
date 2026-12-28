@@ -1005,11 +1005,17 @@ async def import_timetable_excel(
 
         assert course_class is not None
         if row.get("_teacher_template"):
-            # Đồng bộ thông tin lớp học phần từ mẫu mới; metadata được lưu để Export không mất cột.
+            # Đồng bộ thông tin lớp học phần từ mẫu mới.
             course_class.course_name = row["course_name"]
             course_class.student_count = row["student_count"]
+
             if row.get("lecturer"):
                 course_class.lecturer = row["lecturer"]
+
+            # Cập nhật yêu cầu thiết bị nếu file nhập có cung cấp.
+            if row.get("required_equipment") is not None:
+                course_class.required_equipment = row["required_equipment"]
+
             course_class.teacher_metadata = row.get("_teacher_class_metadata_json")
 
         start_time = time.fromisoformat(row["start_time"])
