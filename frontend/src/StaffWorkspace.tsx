@@ -323,7 +323,7 @@ function ImportTKBTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[28px] font-bold">Import thời khóa biểu thô</h1>
-          <p className="text-sm text-mute">Hỗ trợ template 22 cột “File mẫu”, template ECE 27 cột “Giảng dạy HK2” và file CAMS cũ</p>
+          <p className="text-sm text-mute">Hỗ trợ template 23 cột “File mẫu” (A–W), template ECE 27 cột “Giảng dạy HK2” và file CAMS cũ</p>
         </div>
       </div>
 
@@ -342,7 +342,7 @@ function ImportTKBTab({
             {file ? `Đã chọn tệp: ${file.name}` : "Nhấn để chọn hoặc kéo thả file Excel (.xlsx) / CSV (.csv)"}
           </p>
           <p className="mt-1 text-xs text-mute">
-            TKB giảng viên: <b>File mẫu</b> (22 cột A–V) hoặc <b>Giảng dạy HK2</b> (27 cột), dữ liệu từ hàng 4; vẫn tương thích template CAMS cũ.
+            TKB giảng viên: <b>File mẫu</b> (23 cột A–W, tương thích mẫu cũ 22 cột) hoặc <b>Giảng dạy HK2</b> (27 cột), dữ liệu từ hàng 4; vẫn tương thích template CAMS cũ.
             {" "}CSV hỗ trợ: <code>class_code, course_name, lecturer, student_count, weekday, shift (hoặc start_time, end_time), room_code</code>
           </p>
         </label>
