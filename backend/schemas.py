@@ -14,6 +14,7 @@ from pydantic import (
 
 class RoomCreate(BaseModel):
     room_code: str = Field(min_length=1, max_length=20)
+    room_number: int | None = Field(default=None, gt=0)
     building: str = Field(min_length=1, max_length=100)
     floor: int | None = None
     capacity: int = Field(gt=0)

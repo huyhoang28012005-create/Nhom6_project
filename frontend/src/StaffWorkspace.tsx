@@ -1325,6 +1325,7 @@ function CatalogTab({
   const [classes, setClasses] = useState<CourseClassItem[]>([]);
 
   const [rCode, setRCode] = useState("");
+  const [rNumber, setRNumber] = useState("");
   const [rBld, setRBld] = useState("Tòa A1");
   const [rCap, setRCap] = useState("50");
   const [rType, setRType] = useState("classroom");
@@ -1347,6 +1348,7 @@ function CatalogTab({
   const [editingRoom, setEditingRoom] = useState<RoomItem | null>(null);
   const [roomForm, setRoomForm] = useState({
     room_code: "",
+    room_number: "",
     building: "",
     floor: "",
     capacity: "40",
@@ -1407,11 +1409,21 @@ function CatalogTab({
       flash("a", "Vui lòng nhập mã phòng");
       return;
     }
+    const roomNumber = rNumber.trim() ? Number(rNumber) : null;
+
+    if (
+      roomNumber !== null &&
+      (!Number.isInteger(roomNumber) || roomNumber <= 0)
+    ) {
+      flash("a", "Số phòng phải là số nguyên dương");
+      return;
+    }
     try {
       await apiFetch("/api/rooms", {
         method: "POST",
         body: JSON.stringify({
           room_code: rCode.trim(),
+          room_number: roomNumber,
           building: rBld.trim(),
           capacity: Number(rCap) || 40,
           room_type: rType,
@@ -1419,6 +1431,7 @@ function CatalogTab({
         }),
       });
       setRCode("");
+      setRNumber("");
       await onReload();
       await loadHistory();
       flash("g", `Đã thêm phòng học ${rCode.trim()}`);
@@ -1431,6 +1444,7 @@ function CatalogTab({
     setEditingRoom(r);
     setRoomForm({
       room_code: r.room_code,
+      room_number: r.room_number != null ? String(r.room_number) : "",
       building: r.building,
       floor: r.floor !== null && r.floor !== undefined ? String(r.floor) : "",
       capacity: String(r.capacity),
@@ -1443,8 +1457,18 @@ function CatalogTab({
     e.preventDefault();
     if (!editingRoom) return;
     const cap = Number(roomForm.capacity);
-    if (!roomForm.room_code.trim() || !roomForm.building.trim() || !Number.isInteger(cap) || cap <= 0) {
-      flash("a", "Vui lòng nhập đầy đủ mã phòng, tòa nhà và sức chứa hợp lệ");
+    const roomNumber = roomForm.room_number.trim()
+      ? Number(roomForm.room_number)
+      : null;
+    if (
+      !roomForm.room_code.trim() ||
+      !roomForm.building.trim() ||
+      !Number.isInteger(cap) ||
+      cap <= 0 ||
+      (roomNumber !== null &&
+        (!Number.isInteger(roomNumber) || roomNumber <= 0))
+    ) {
+      flash("a", "Vui lòng nhập mã phòng, tòa nhà, sức chứa và số phòng hợp lệ");
       return;
     }
     if (!online) {
@@ -1457,6 +1481,7 @@ function CatalogTab({
         method: "PUT",
         body: JSON.stringify({
           room_code: roomForm.room_code.trim(),
+          room_number: roomNumber,
           building: roomForm.building.trim(),
           floor: roomForm.floor.trim() ? Number(roomForm.floor) : null,
           capacity: cap,
@@ -1543,7 +1568,7 @@ function CatalogTab({
   const normalizedRoomSearch = roomSearch.trim().toLowerCase();
   const filteredRooms = normalizedRoomSearch
     ? rooms.filter((r) =>
-        [r.room_code, r.building, roomTypeLabel(r.room_type), r.equipment || ""]
+        [r.room_code,r.room_number ?? "", r.building, roomTypeLabel(r.room_type), r.equipment || ""]
           .join(" ")
           .toLowerCase()
           .includes(normalizedRoomSearch),
@@ -1711,6 +1736,17 @@ function CatalogTab({
             <Field label="Mã phòng">
               <input className={inp} value={rCode} onChange={(e) => setRCode(e.target.value)} placeholder="VD: B1-302" />
             </Field>
+
+            <Field label="Số phòng">
+              <input
+                type="number"
+                min={1}
+                className={inp}
+                value={rNumber}
+                onChange={(e) => setRNumber(e.target.value)}
+                placeholder="VD: 704"
+              />
+            </Field>
             <Field label="Tòa nhà">
               <input className={inp} value={rBld} onChange={(e) => setRBld(e.target.value)} />
             </Field>
@@ -1766,7 +1802,7 @@ function CatalogTab({
                   className={`${inp} max-w-md`}
                   value={roomSearch}
                   onChange={(e) => setRoomSearch(e.target.value)}
-                  placeholder="Tìm nhanh theo mã phòng, tòa nhà, loại phòng hoặc thiết bị…"
+                  placeholder="Tìm nhanh theo mã phòng, số phòng, tòa nhà, loại phòng hoặc thiết bị…"
                 />
                 <Chip t="b">
                   Hiển thị {filteredRooms.length}/{rooms.length} phòng
@@ -1805,6 +1841,7 @@ function CatalogTab({
                     />
                   </th>
                   <th className="px-4 py-3">Mã phòng</th>
+                  <th className="px-4 py-3">Số phòng</th>
                   <th className="px-4 py-3">Tòa nhà</th>
                   <th className="px-4 py-3">Loại phòng</th>
                   <th className="px-4 py-3">Sức chứa</th>
@@ -1815,7 +1852,7 @@ function CatalogTab({
               <tbody>
                 {filteredRooms.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-6">
+                    <td colSpan={8} className="px-4 py-6">
                       <Empty
                         t="Không tìm thấy phòng phù hợp"
                         d="Thử đổi từ khóa tìm kiếm hoặc thêm phòng học mới."
@@ -1837,6 +1874,7 @@ function CatalogTab({
                           />
                         </td>
                         <td className="px-4 py-3 font-semibold text-navy">{r.room_code}</td>
+                        <td className="px-4 py-3">{r.room_number ?? "—"}</td>
                         <td className="px-4 py-3">{r.building}</td>
                         <td className="px-4 py-3">{roomTypeLabel(r.room_type)}</td>
                         <td className="px-4 py-3">{r.capacity} chỗ</td>
@@ -2073,6 +2111,19 @@ function CatalogTab({
                   onChange={(e) => setRoomForm({ ...roomForm, room_code: e.target.value })}
                 />
               </Field>
+
+              <Field label="Số phòng (tùy chọn)">
+                <input
+                  type="number"
+                  min={1}
+                  className={inp}
+                  value={roomForm.room_number}
+                  onChange={(e) =>
+                    setRoomForm({ ...roomForm, room_number: e.target.value })
+                  }
+                />
+              </Field>
+
               <Field label="Tòa nhà">
                 <input
                   className={inp}
@@ -2081,6 +2132,7 @@ function CatalogTab({
                   onChange={(e) => setRoomForm({ ...roomForm, building: e.target.value })}
                 />
               </Field>
+
               <Field label="Tầng (tùy chọn)">
                 <input
                   type="number"
@@ -2089,6 +2141,7 @@ function CatalogTab({
                   onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })}
                 />
               </Field>
+
               <Field label="Sức chứa (chỗ)">
                 <input
                   type="number"

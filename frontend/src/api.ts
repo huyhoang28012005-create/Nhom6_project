@@ -16,6 +16,7 @@ export interface AuthUser {
 export interface RoomItem {
   id: number;
   room_code: string;
+  room_number?: number | null;
   building: string;
   floor?: number | null;
   capacity: number;

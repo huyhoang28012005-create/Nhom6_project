@@ -66,6 +66,16 @@ from schemas import (
 def _ensure_sqlite_migrations() -> None:
     """Đảm bảo CSDL SQLite cũ tự bổ sung cột mới mà không làm mất dữ liệu."""
     Base.metadata.create_all(bind=engine)
+    if "rooms" in inspect(engine).get_table_names():
+        room_columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("rooms")
+        }
+        if "room_number" not in room_columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE rooms ADD COLUMN room_number INTEGER")
+                )
     for table_name in ("course_classes", "timetable_sessions"):
         if table_name in inspect(engine).get_table_names():
             column_names = {column["name"] for column in inspect(engine).get_columns(table_name)}
@@ -395,6 +405,7 @@ async def import_room_catalog(
     new_rooms = [
         Room(
             room_code=row["room_code"],
+            room_number=row["room_number"],
             building=row["building"],
             floor=row["floor"],
             room_type=row["room_type"],

@@ -156,7 +156,10 @@ def read_room_catalog_excel(file_content: bytes) -> dict[str, Any]:
                 seen_codes.add(room_code.casefold())
 
                 floor = _to_int(values["tang"], "Tầng")
-                room_number = _clean(values["so_phong"])
+                room_number = _to_int(values["so_phong"], "Số phòng")
+
+                if room_number <= 0:
+                    raise ValueError("Số phòng phải là số nguyên dương")
 
                 room_capacity: int | None = None
                 if capacity_col is not None:
@@ -172,12 +175,13 @@ def read_room_catalog_excel(file_content: bytes) -> dict[str, Any]:
 
                 rows.append({
                     "room_code": room_code,
+                    "room_number": room_number,
                     "building": building,
                     "floor": floor,
                     "room_type": room_type,
                     "capacity": room_capacity,
                     "equipment": room_equipment,
-                    "notes": f"Chức năng: {function}" + (f" · Số phòng: {room_number}" if room_number else ""),
+                    "notes": f"Chức năng: {function}",
                 })
             except (TypeError, ValueError) as exc:
                 errors.append({"row": row_number, "message": str(exc)})
