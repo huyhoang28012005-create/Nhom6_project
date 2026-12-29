@@ -171,6 +171,7 @@ def read_room_catalog_excel(file_content: bytes) -> dict[str, Any]:
                     room_equipment = _clean(worksheet.cell(row_number, equipment_col).value)
 
                 rows.append({
+                    "source_row": row_number,
                     "room_code": room_code,
                     "building": building,
                     "floor": floor,
