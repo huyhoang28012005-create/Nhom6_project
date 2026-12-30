@@ -10,6 +10,8 @@ import {
   type ChangeRequestItem,
   type CourseClassItem,
   type EnrichedSession,
+  type EnrollmentImportResponse,
+  type EnrollmentItem,
   type ExportHistoryItem,
   type Role,
   type RoomItem,
@@ -405,6 +407,479 @@ function ImportTKBTab({
           )}
         </Card>
       )}
+
+      <StudentEnrollmentImportSection online={online} flash={flash} />
+    </div>
+  );
+}
+
+/* ==================== 2B. IMPORT & GÁN SINH VIÊN (MSSV) VÀO LỚP HỌC PHẦN ==================== */
+function StudentEnrollmentImportSection({
+  online,
+  flash,
+}: {
+  online: boolean;
+  flash: (t: "r" | "a" | "g", m: string) => void;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [replaceAll, setReplaceAll] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [importResult, setImportResult] = useState<{
+    imported_count?: number;
+    skipped_count?: number;
+    replaced_count?: number;
+    warnings?: Array<{ row: number; message: string }>;
+    errors?: Array<{ row: number; message: string }>;
+  } | null>(null);
+
+  const [classes, setClasses] = useState<CourseClassItem[]>([]);
+  const [items, setItems] = useState<EnrollmentItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [search, setSearch] = useState("");
+  const [loadingList, setLoadingList] = useState(false);
+
+  const [mssv, setMssv] = useState("");
+  const [classCode, setClassCode] = useState("");
+  const [studentName, setStudentName] = useState("");
+  const [adminClass, setAdminClass] = useState("");
+  const [adding, setAdding] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [deletingBulk, setDeletingBulk] = useState(false);
+
+  const loadClasses = async () => {
+    if (!online) return;
+    try {
+      const list = await apiFetch<CourseClassItem[]>("/api/classes");
+      setClasses(list);
+      if (list.length > 0) {
+        setClassCode((prev) => prev || list[0].class_code);
+      }
+    } catch {
+      // Ignore transient error
+    }
+  };
+
+  const loadEnrollments = async (keyword = search) => {
+    if (!online) return;
+    setLoadingList(true);
+    try {
+      const params = new URLSearchParams({ limit: "200" });
+      if (keyword.trim()) params.set("q", keyword.trim());
+      const res = await apiFetch<{ total: number; items: EnrollmentItem[] }>(`/api/enrollments?${params.toString()}`);
+      setItems(res.items);
+      setTotal(res.total);
+      setSelectedIds((prev) => prev.filter((id) => res.items.some((it) => it.id === id)));
+    } catch {
+      // Ignore transient error
+    } finally {
+      setLoadingList(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadClasses();
+    void loadEnrollments("");
+  }, [online]);
+
+  const handleUpload = async () => {
+    if (!file) {
+      flash("a", "Vui lòng chọn file Excel (.xlsx) hoặc CSV (.csv) danh sách sinh viên");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng import sinh viên cần kết nối Backend");
+      return;
+    }
+    if (
+      replaceAll &&
+      !window.confirm(
+        "Thay thế toàn bộ danh sách sinh viên – lớp học phần hiện có?\n\nCác liên kết cũ sẽ bị xóa sau khi file mới được kiểm tra hợp lệ.",
+      )
+    ) {
+      return;
+    }
+    setUploading(true);
+    setImportResult(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("replace", String(replaceAll));
+      const res = await apiFetch<EnrollmentImportResponse>("/api/enrollments/import", {
+        method: "POST",
+        body: fd,
+      });
+      setImportResult({
+        imported_count: res.imported_count,
+        skipped_count: res.skipped_count,
+        replaced_count: res.replaced_count,
+        warnings: res.warnings,
+      });
+      setFile(null);
+      await loadEnrollments(search);
+      flash(
+        res.warnings.length > 0 ? "a" : "g",
+        `Đã nhập ${res.imported_count} liên kết (bỏ qua ${res.skipped_count} trùng lặp)` +
+          (res.warnings.length > 0 ? ` · ${res.warnings.length} cảnh báo sĩ số` : ""),
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.errors) {
+        setImportResult({ errors: err.errors });
+        flash("r", `${err.message} (${err.errors.length} dòng lỗi)`);
+      } else {
+        flash("r", err instanceof Error ? err.message : "Import danh sách sinh viên thất bại");
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleAddSingle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mssv.trim() || !classCode.trim()) {
+      flash("a", "Vui lòng nhập MSSV và chọn lớp học phần");
+      return;
+    }
+    if (!online) {
+      flash("a", "Chức năng gán sinh viên cần kết nối Backend");
+      return;
+    }
+    setAdding(true);
+    try {
+      await apiFetch("/api/enrollments", {
+        method: "POST",
+        body: JSON.stringify({
+          student_code: mssv.trim(),
+          class_code: classCode.trim(),
+          student_name: studentName.trim() || null,
+          administrative_class: adminClass.trim() || null,
+        }),
+      });
+      setMssv("");
+      setStudentName("");
+      setAdminClass("");
+      await loadEnrollments(search);
+      flash("g", `Đã liên kết MSSV ${mssv.trim()} với lớp ${classCode.trim()}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể thêm liên kết");
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleDeleteOne = async (id: number, label: string) => {
+    if (!online) return;
+    try {
+      await apiFetch(`/api/enrollments/${id}`, { method: "DELETE" });
+      await loadEnrollments(search);
+      flash("g", `Đã gỡ liên kết ${label}`);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể gỡ liên kết");
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0 || !online) return;
+    if (!window.confirm(`Xóa ${selectedIds.length} liên kết sinh viên – lớp học phần đã chọn?`)) return;
+    setDeletingBulk(true);
+    try {
+      const res = await apiFetch<{ deleted_count: number; message: string }>("/api/enrollments/bulk-delete", {
+        method: "POST",
+        body: JSON.stringify({ enrollment_ids: selectedIds }),
+      });
+      setSelectedIds([]);
+      await loadEnrollments(search);
+      flash("g", res.message);
+    } catch (err) {
+      flash("r", err instanceof Error ? err.message : "Không thể xóa hàng loạt");
+    } finally {
+      setDeletingBulk(false);
+    }
+  };
+
+  const allChecked = items.length > 0 && items.every((it) => selectedIds.includes(it.id));
+
+  return (
+    <div className="space-y-4 border-t border-slate-200 pt-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold">Import danh sách sinh viên – lớp học phần</h2>
+          <p className="text-sm text-mute">
+            Liên kết MSSV với mã lớp học phần để sinh viên xem đúng TKB cá nhân sau khi công bố (import TKB trước khi import danh sách này)
+          </p>
+        </div>
+        <Chip t="b">Hiện có: {total} liên kết</Chip>
+      </div>
+
+      <Card className="space-y-4">
+        <label className="grid cursor-pointer place-items-center rounded-2xl border-2 border-dashed border-navy/35 bg-slate-50/70 px-4 py-8 text-center transition hover:bg-blue-50/50">
+          <input
+            type="file"
+            accept=".xlsx,.csv"
+            className="hidden"
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+          />
+          <span className="grid size-12 place-items-center rounded-full bg-navy text-white">
+            <I n="users" s={22} />
+          </span>
+          <p className="mt-3 font-semibold">
+            {file ? `Đã chọn tệp: ${file.name}` : "Nhấn để chọn file danh sách sinh viên (.xlsx / .csv)"}
+          </p>
+          <p className="mt-1 text-xs text-mute">
+            Cột bắt buộc: <code>student_code</code> (MSSV), <code>class_code</code> (Mã lớp học phần) · Cột tùy chọn:{" "}
+            <code>student_name</code>, <code>administrative_class</code>, <code>department</code>
+          </p>
+        </label>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() =>
+                online
+                  ? downloadFromApi("/api/enrollments/template", "CAMS_student_enrollment_template.xlsx").catch((e) => flash("r", e.message))
+                  : flash("a", "Hãy chạy Backend để tải file Excel mẫu")
+              }
+              className="flex items-center gap-2 text-sm font-semibold text-brand hover:underline"
+            >
+              <I n="down" s={16} />
+              Tải file mẫu CAMS_student_enrollment_template.xlsx
+            </button>
+            <label className="flex items-center gap-2 text-xs font-medium text-mute">
+              <input
+                type="checkbox"
+                checked={replaceAll}
+                onChange={(e) => setReplaceAll(e.target.checked)}
+                className="size-4 accent-navy"
+              />
+              Thay thế toàn bộ danh sách cũ
+            </label>
+          </div>
+
+          <Btn disabled={!file} loading={uploading} onClick={handleUpload}>
+            <I n="down" s={18} c="rotate-180" />
+            Tải lên danh sách sinh viên
+          </Btn>
+        </div>
+      </Card>
+
+      {importResult && (
+        <Card className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-lg font-semibold">Kết quả import sinh viên – lớp học phần</h3>
+            <div className="flex flex-wrap gap-2">
+              {importResult.imported_count !== undefined && (
+                <Chip t="g">Thêm mới: {importResult.imported_count}</Chip>
+              )}
+              {importResult.skipped_count !== undefined && importResult.skipped_count > 0 && (
+                <Chip t="x">Bỏ qua trùng: {importResult.skipped_count}</Chip>
+              )}
+              {importResult.replaced_count !== undefined && importResult.replaced_count > 0 && (
+                <Chip t="y">Đã thay thế: {importResult.replaced_count}</Chip>
+              )}
+              {importResult.errors && (
+                <Chip t="r">Phát hiện {importResult.errors.length} lỗi</Chip>
+              )}
+            </div>
+          </div>
+          {importResult.errors && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-red-50 text-xs uppercase text-red-800">
+                  <tr>
+                    <th className="px-3 py-2">Dòng trên file</th>
+                    <th className="px-3 py-2">Chi tiết lỗi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {importResult.errors.map((er, idx) => (
+                    <tr key={idx} className="border-t border-red-100">
+                      <td className="px-3 py-2 font-semibold">Dòng {er.row}</td>
+                      <td className="px-3 py-2 text-red-700">{er.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {importResult.warnings && importResult.warnings.length > 0 && (
+            <div className="space-y-1 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+              <b>Cảnh báo sĩ số / sức chứa ({importResult.warnings.length})</b>
+              {importResult.warnings.map((w, idx) => (
+                <p key={idx}>• {w.message}</p>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
+      <Card className="space-y-3">
+        <h3 className="font-semibold">Gán nhanh 1 sinh viên vào lớp học phần</h3>
+        <form onSubmit={handleAddSingle} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <Field label="MSSV">
+            <input
+              className={inp}
+              value={mssv}
+              onChange={(e) => setMssv(e.target.value)}
+              placeholder="VD: 21021234"
+            />
+          </Field>
+          <Field label="Lớp học phần">
+            <select
+              className={inp}
+              value={classCode}
+              onChange={(e) => setClassCode(e.target.value)}
+            >
+              {classes.length === 0 ? (
+                <option value="">— Chưa có lớp học phần —</option>
+              ) : (
+                classes.map((c) => (
+                  <option key={c.id} value={c.class_code}>
+                    {c.class_code} · {c.course_name}
+                  </option>
+                ))
+              )}
+            </select>
+          </Field>
+          <Field label="Họ tên (tùy chọn)">
+            <input
+              className={inp}
+              value={studentName}
+              onChange={(e) => setStudentName(e.target.value)}
+              placeholder="Tự lấy nếu đã có TK"
+            />
+          </Field>
+          <Field label="Lớp HC (tùy chọn)">
+            <input
+              className={inp}
+              value={adminClass}
+              onChange={(e) => setAdminClass(e.target.value)}
+              placeholder="VD: K66-CNTT2"
+            />
+          </Field>
+          <div className="flex items-end">
+            <Btn type="submit" className="w-full" loading={adding} disabled={classes.length === 0}>
+              <I n="plus" s={16} />
+              Thêm liên kết
+            </Btn>
+          </div>
+        </form>
+      </Card>
+
+      <Card className="overflow-x-auto !p-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void loadEnrollments(search);
+            }}
+            className="flex flex-1 flex-wrap items-center gap-2"
+          >
+            <input
+              className={`${inp} max-w-sm`}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm theo MSSV, họ tên hoặc mã lớp…"
+            />
+            <Btn type="submit" v="s" className="!h-10 !px-3 !text-xs" loading={loadingList}>
+              <I n="search" s={15} />
+              Lọc
+            </Btn>
+          </form>
+          <div className="flex items-center gap-2">
+            {selectedIds.length > 0 && (
+              <Btn
+                v="s"
+                loading={deletingBulk}
+                onClick={handleBulkDelete}
+                className="!h-9 !border-red-300 !bg-red-50 !px-3 !text-xs !text-red-700 hover:!bg-red-100"
+              >
+                <I n="trash" s={14} />
+                Xóa đã chọn ({selectedIds.length})
+              </Btn>
+            )}
+            <Btn
+              v="s"
+              className="!h-9 !px-3 !text-xs"
+              loading={loadingList}
+              onClick={() => {
+                void loadClasses();
+                void loadEnrollments(search);
+              }}
+            >
+              <I n="hist" s={14} />
+              Làm mới
+            </Btn>
+          </div>
+        </div>
+
+        {items.length === 0 ? (
+          <div className="px-4 pb-6">
+            <Empty
+              t="Chưa có liên kết sinh viên – lớp học phần"
+              d="Import file Excel/CSV ở trên hoặc gán nhanh từng MSSV để sinh viên xem được lịch học cá nhân."
+            />
+          </div>
+        ) : (
+          <table className="w-full min-w-[760px] text-left text-xs">
+            <thead className="bg-soft uppercase text-mute">
+              <tr>
+                <th className="w-10 px-4 py-2.5">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    onChange={(e) => setSelectedIds(e.target.checked ? items.map((it) => it.id) : [])}
+                    aria-label="Chọn tất cả liên kết"
+                    className="size-4 accent-navy"
+                  />
+                </th>
+                <th className="px-4 py-2.5">MSSV</th>
+                <th className="px-4 py-2.5">Họ tên</th>
+                <th className="px-4 py-2.5">Lớp HC / Khoa</th>
+                <th className="px-4 py-2.5">Mã lớp học phần</th>
+                <th className="px-4 py-2.5">Môn học</th>
+                <th className="px-4 py-2.5 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.id} className="border-t border-slate-100 hover:bg-soft/40">
+                  <td className="px-4 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(it.id)}
+                      onChange={(e) =>
+                        setSelectedIds((prev) =>
+                          e.target.checked ? [...prev, it.id] : prev.filter((id) => id !== it.id),
+                        )
+                      }
+                      aria-label={`Chọn ${it.student_code} - ${it.class_code}`}
+                      className="size-4 accent-navy"
+                    />
+                  </td>
+                  <td className="px-4 py-2.5 font-semibold text-navy">{it.student_code}</td>
+                  <td className="px-4 py-2.5">{it.student_name}</td>
+                  <td className="px-4 py-2.5 text-mute">
+                    {[it.administrative_class, it.department].filter(Boolean).join(" · ") || "—"}
+                  </td>
+                  <td className="px-4 py-2.5 font-semibold">{it.class_code}</td>
+                  <td className="px-4 py-2.5 text-mute">{it.course_name}</td>
+                  <td className="px-4 py-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteOne(it.id, `${it.student_code} – ${it.class_code}`)}
+                      className="rounded-lg p-1.5 text-mute hover:bg-red-50 hover:text-red-600"
+                      title="Gỡ liên kết"
+                    >
+                      <I n="trash" s={15} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
     </div>
   );
 }

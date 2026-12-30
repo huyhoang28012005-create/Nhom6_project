@@ -175,6 +175,26 @@ export interface CatalogHistoryItem {
   created_at: string;
 }
 
+export interface EnrollmentItem {
+  id: number;
+  student_code: string;
+  student_name: string;
+  administrative_class: string;
+  department: string;
+  class_id: number;
+  class_code: string;
+  course_name: string;
+  lecturer: string;
+}
+
+export interface EnrollmentImportResponse {
+  message: string;
+  imported_count: number;
+  skipped_count: number;
+  replaced_count: number;
+  warnings: Array<{ row: number; message: string }>;
+}
+
 export interface StatsOverview {
   total_rooms: number;
   total_classes: number;

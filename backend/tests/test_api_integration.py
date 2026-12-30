@@ -1976,3 +1976,193 @@ def test_timetable_sessions_bulk_delete_cleans_requests_and_preserves_catalog(cl
     # Phòng học và lớp học phần gốc được giữ nguyên
     assert {r["id"] for r in client.get("/api/rooms").json()} == rooms_before
     assert {c["id"] for c in client.get("/api/classes").json()} == classes_before
+
+
+def test_enrollment_template_and_manual_crud_updates_student_lookup(client: TestClient):
+    sv_h = auth_header(client, "sv_minhanh")
+    gv_h = auth_header(client, "gv_an")
+    off_h = auth_header(client, "officer01")
+
+    # Template có thể tải trực tiếp và chứa đúng header chuẩn
+    tpl = client.get("/api/enrollments/template")
+    assert tpl.status_code == 200
+    wb = load_workbook(BytesIO(tpl.content))
+    headers = [cell.value for cell in wb.active[1]]
+    wb.close()
+    assert headers[:2] == ["student_code", "class_code"]
+
+    # Chặn sinh viên & giảng viên truy cập API quản trị enrollment
+    assert client.get("/api/enrollments", headers=sv_h).status_code == 403
+    assert client.get("/api/enrollments", headers=gv_h).status_code == 403
+    assert (
+        client.post(
+            "/api/enrollments",
+            headers=sv_h,
+            json={"student_code": "21021234", "class_code": "ENG1001-03"},
+        ).status_code
+        == 403
+    )
+
+    # Tạo tài khoản SV mới chưa có enrollment nào -> tra cứu TKB trả rỗng
+    new_sv = client.post(
+        "/api/auth/users",
+        headers=auth_header(client, "admin"),
+        json={
+            "username": "sv_new01",
+            "password": "123",
+            "full_name": "Phạm Hải Đăng",
+            "role": "STUDENT",
+            "student_code": "22029999",
+            "department": "Khoa Công nghệ",
+        },
+    )
+    assert new_sv.status_code == 201, new_sv.text
+    assert client.get("/api/lookup/timetable?student_code=22029999").json()["total"] == 0
+
+    # Gán MSSV vào lớp đã công bố ENG1001-03 (tự lấy tên & khoa từ tài khoản users)
+    created = client.post(
+        "/api/enrollments",
+        headers=off_h,
+        json={"student_code": "22029999", "class_code": "ENG1001-03"},
+    )
+    assert created.status_code == 201, created.text
+    data = created.json()
+    assert data["student_name"] == "Phạm Hải Đăng"
+    assert data["department"] == "Khoa Công nghệ"
+    assert data["class_code"] == "ENG1001-03"
+
+    # Chặn gán trùng MSSV – lớp
+    dup = client.post(
+        "/api/enrollments",
+        headers=off_h,
+        json={"student_code": "22029999", "class_code": "eng1001-03"},
+    )
+    assert dup.status_code == 409
+
+    # Tra cứu công khai theo MSSV thấy ngay lịch đã công bố
+    lookup = client.get("/api/lookup/timetable?student_code=22029999").json()
+    assert lookup["total"] == 1
+    assert lookup["sessions"][0]["class_code"] == "ENG1001-03"
+
+    # Lọc danh sách enrollment và gỡ liên kết
+    listed = client.get("/api/enrollments?q=22029999", headers=off_h).json()
+    assert listed["total"] == 1
+    assert client.delete(f"/api/enrollments/{data['id']}", headers=off_h).status_code == 200
+    assert client.get("/api/lookup/timetable?student_code=22029999").json()["total"] == 0
+
+
+def test_enrollment_import_xlsx_csv_dedup_replace_and_capacity_warning(client: TestClient):
+    off_h = auth_header(client, "officer01")
+
+    # Tạo 1 lớp nhỏ + phòng 2 chỗ để kiểm tra cảnh báo vượt sức chứa thực tế
+    small_room = client.post(
+        "/api/rooms",
+        headers=off_h,
+        json={"room_code": "SMALL-2", "building": "Tòa T", "capacity": 2, "room_type": "group"},
+    ).json()
+    small_cls = client.post(
+        "/api/classes",
+        headers=off_h,
+        json={
+            "class_code": "TINY-01",
+            "course_name": "Nhóm nghiên cứu nhỏ",
+            "student_count": 2,
+            "required_room_type": "group",
+        },
+    ).json()
+    client.post(
+        "/api/timetable/sessions",
+        headers=off_h,
+        json={
+            "class_id": small_cls["id"],
+            "weekday": 1,
+            "start_time": "18:15:00",
+            "end_time": "20:15:00",
+            "room_id": small_room["id"],
+        },
+    )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Dang ky lop"
+    ws.append(["MSSV", "Mã lớp học phần", "Họ tên", "Lớp hành chính", "Khoa"])
+    # MSSV kiểu float/số để kiểm tra không dính đuôi .0
+    ws.append([23000001.0, "TINY-01", "SV Một", "K68-A", "CNTT"])
+    ws.append(["23000002", "TINY-01", "SV Hai", "K68-A", "CNTT"])
+    ws.append(["23000003", "TINY-01", "SV Ba", "K68-A", "CNTT"])
+    # Trùng ngay trong file -> tự bỏ qua
+    ws.append(["23000001", "TINY-01", "SV Một", "K68-A", "CNTT"])
+    buf = BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    res = client.post(
+        "/api/enrollments/import",
+        headers=off_h,
+        files={
+            "file": (
+                "enrollments.xlsx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["imported_count"] == 3
+    assert body["skipped_count"] == 1
+    assert any("TINY-01" in w["message"] and "SMALL-2" in w["message"] for w in body["warnings"])
+
+    listed = client.get("/api/enrollments?q=TINY-01", headers=off_h).json()
+    assert {item["student_code"] for item in listed["items"]} == {"23000001", "23000002", "23000003"}
+
+    # Upload lại cùng file -> bỏ qua toàn bộ
+    repeat = client.post(
+        "/api/enrollments/import",
+        headers=off_h,
+        files={
+            "file": (
+                "enrollments.xlsx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert repeat.status_code == 201
+    assert repeat.json()["imported_count"] == 0
+    assert repeat.json()["skipped_count"] == 4
+
+    # Import CSV với replace=true thay thế toàn bộ danh sách cũ
+    csv_text = "student_code,class_code,student_name\n99000001,ENG1001-03,SV Thay Thế\n"
+    replaced = client.post(
+        "/api/enrollments/import",
+        headers=off_h,
+        files={"file": ("enrollments.csv", csv_text.encode("utf-8-sig"), "text/csv")},
+        data={"replace": "true"},
+    )
+    assert replaced.status_code == 201, replaced.text
+    assert replaced.json()["imported_count"] == 1
+    assert replaced.json()["replaced_count"] >= 3
+    all_after = client.get("/api/enrollments", headers=off_h).json()
+    assert all_after["total"] == 1
+    assert all_after["items"][0]["student_code"] == "99000001"
+
+
+def test_enrollment_import_rejects_unknown_class_atomically(client: TestClient):
+    off_h = auth_header(client, "officer01")
+    before = client.get("/api/enrollments", headers=off_h).json()["total"]
+
+    csv_text = "mssv,ma_lop_hoc_phan\n23009991,ENG1001-03\n23009992,KHONG-TON-TAI\n"
+    res = client.post(
+        "/api/enrollments/import",
+        headers=off_h,
+        files={"file": ("bad.csv", csv_text.encode("utf-8-sig"), "text/csv")},
+    )
+    assert res.status_code == 422, res.text
+    errors = res.json()["detail"]["errors"]
+    assert len(errors) == 1
+    assert errors[0]["row"] == 3
+    assert "KHONG-TON-TAI" in errors[0]["message"]
+
+    after = client.get("/api/enrollments", headers=off_h).json()["total"]
+    assert after == before
