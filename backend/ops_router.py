@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import os
 from datetime import date, datetime, time, timezone
+from io import BytesIO
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -40,6 +42,10 @@ from auth import (
     require_role,
 )
 from database import get_db, lock_row_for_update
+from enrollment_import_service import (
+    build_enrollment_template_xlsx,
+    read_enrollment_file,
+)
 from excel_service import DEFAULT_SHIFT_TIMES, parse_shift
 from models import (
     CourseClass,
@@ -1403,3 +1409,346 @@ def reset_business_data(
     }
     db.commit()
     return {"message": "Đã xóa toàn bộ lịch đã xếp và giữ nguyên các tài nguyên khác", "deleted": deleted}
+
+
+# ==============================================================================
+# 6. QUẢN LÝ & IMPORT ĐĂNG KÝ HỌC PHẦN (MSSV ↔ MÃ LỚP HỌC PHẦN)
+# ==============================================================================
+
+class EnrollmentCreate(BaseModel):
+    student_code: str = Field(min_length=1, max_length=30)
+    class_code: str = Field(min_length=1, max_length=30)
+    student_name: Optional[str] = Field(default=None, max_length=100)
+    administrative_class: Optional[str] = Field(default=None, max_length=50)
+    department: Optional[str] = Field(default=None, max_length=100)
+
+
+class EnrollmentBulkDeleteRequest(BaseModel):
+    enrollment_ids: list[int] = Field(min_length=1, max_length=500)
+
+
+def _serialize_enrollment(e: StudentEnrollment, c: CourseClass) -> dict[str, Any]:
+    return {
+        "id": e.id,
+        "student_code": e.student_code,
+        "student_name": e.student_name,
+        "administrative_class": e.administrative_class or "",
+        "department": e.department or "",
+        "class_id": c.id,
+        "class_code": c.class_code,
+        "course_name": c.course_name,
+        "lecturer": c.lecturer or "Chưa phân công",
+    }
+
+
+def _find_user_map_by_student_codes(db: Session, student_codes: set[str]) -> dict[str, User]:
+    lowered = [code.casefold() for code in student_codes if code]
+    if not lowered:
+        return {}
+    users = (
+        db.query(User)
+        .filter(
+            User.student_code.is_not(None),
+            func.lower(func.trim(User.student_code)).in_(lowered),
+        )
+        .all()
+    )
+    return {
+        u.student_code.strip().casefold(): u
+        for u in users
+        if u.student_code
+    }
+
+
+@ops_router.get("/enrollments/template", response_class=StreamingResponse, summary="Tải file mẫu import sinh viên – lớp học phần")
+def download_enrollment_template():
+    return StreamingResponse(
+        BytesIO(build_enrollment_template_xlsx()),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="CAMS_student_enrollment_template.xlsx"'},
+    )
+
+
+@ops_router.get("/enrollments", summary="Danh sách liên kết sinh viên (MSSV) – lớp học phần")
+def list_enrollments(
+    q: Optional[str] = Query(default=None),
+    class_id: Optional[int] = Query(default=None, gt=0),
+    limit: int = Query(default=200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    query = (
+        db.query(StudentEnrollment, CourseClass)
+        .join(CourseClass, CourseClass.id == StudentEnrollment.class_id)
+    )
+    if class_id is not None:
+        query = query.filter(StudentEnrollment.class_id == class_id)
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        query = query.filter(
+            (StudentEnrollment.student_code.ilike(kw))
+            | (StudentEnrollment.student_name.ilike(kw))
+            | (CourseClass.class_code.ilike(kw))
+            | (CourseClass.course_name.ilike(kw))
+        )
+    total = query.count()
+    rows = query.order_by(CourseClass.class_code, StudentEnrollment.student_code).limit(limit).all()
+    return {
+        "total": total,
+        "items": [_serialize_enrollment(e, c) for e, c in rows],
+    }
+
+
+@ops_router.post(
+    "/enrollments",
+    status_code=status.HTTP_201_CREATED,
+    summary="Liên kết thủ công một MSSV vào lớp học phần",
+)
+def create_enrollment(
+    body: EnrollmentCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    student_code = body.student_code.strip()
+    class_code = body.class_code.strip()
+    if not student_code or not class_code:
+        raise HTTPException(status_code=422, detail="Vui lòng nhập đủ MSSV và mã lớp học phần")
+
+    course = (
+        db.query(CourseClass)
+        .filter(func.lower(func.trim(CourseClass.class_code)) == class_code.casefold())
+        .first()
+    )
+    if course is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy lớp học phần '{class_code}'")
+
+    duplicate = (
+        db.query(StudentEnrollment)
+        .filter(
+            StudentEnrollment.class_id == course.id,
+            func.lower(func.trim(StudentEnrollment.student_code)) == student_code.casefold(),
+        )
+        .first()
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Sinh viên {student_code} đã được liên kết với lớp {course.class_code}",
+        )
+
+    matched_user = _find_user_map_by_student_codes(db, {student_code}).get(student_code.casefold())
+    student_name = (
+        (body.student_name or "").strip()
+        or (matched_user.full_name if matched_user else student_code)
+    )
+    department = (
+        (body.department or "").strip()
+        or (matched_user.department if matched_user and matched_user.department else None)
+    )
+    administrative_class = (body.administrative_class or "").strip() or None
+
+    enrollment = StudentEnrollment(
+        student_code=student_code,
+        student_name=student_name,
+        administrative_class=administrative_class,
+        department=department,
+        class_id=course.id,
+    )
+    db.add(enrollment)
+    db.commit()
+    db.refresh(enrollment)
+    return _serialize_enrollment(enrollment, course)
+
+
+@ops_router.post(
+    "/enrollments/import",
+    status_code=status.HTTP_201_CREATED,
+    summary="Import hàng loạt danh sách sinh viên – lớp học phần từ Excel/CSV",
+)
+async def import_enrollments(
+    file: UploadFile = File(...),
+    replace: bool = Form(default=False),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".csv")):
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ hỗ trợ file danh sách sinh viên định dạng .xlsx hoặc .csv",
+        )
+
+    contents = await file.read(5 * 1024 * 1024 + 1)
+    if not contents:
+        raise HTTPException(status_code=400, detail="File tải lên đang trống")
+    if len(contents) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File vượt quá giới hạn 5 MB")
+
+    parsed = read_enrollment_file(contents, filename=file.filename)
+    if parsed["errors"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "File danh sách sinh viên có dữ liệu không hợp lệ",
+                "errors": parsed["errors"],
+            },
+        )
+
+    all_classes = db.query(CourseClass).all()
+    classes_by_code = {c.class_code.strip().casefold(): c for c in all_classes}
+
+    row_errors: list[dict[str, Any]] = []
+    resolved_rows: list[tuple[dict[str, Any], CourseClass]] = []
+    for row in parsed["rows"]:
+        course = classes_by_code.get(row["class_code"].casefold())
+        if course is None:
+            row_errors.append(
+                {
+                    "row": row["source_row"],
+                    "message": f"Không tìm thấy lớp học phần '{row['class_code']}'",
+                }
+            )
+            continue
+        resolved_rows.append((row, course))
+
+    if row_errors:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Có mã lớp học phần chưa tồn tại. Không có dữ liệu nào được nhập.",
+                "errors": row_errors,
+            },
+        )
+
+    existing_pairs: set[tuple[str, int]] = set()
+    replaced_count = 0
+    if not replace:
+        existing_pairs = {
+            (sc.strip().casefold(), cid)
+            for sc, cid in db.query(StudentEnrollment.student_code, StudentEnrollment.class_id).all()
+        }
+
+    student_codes = {row["student_code"] for row, _ in resolved_rows}
+    users_by_code = _find_user_map_by_student_codes(db, student_codes)
+
+    seen_in_file: set[tuple[str, int]] = set()
+    to_create: list[StudentEnrollment] = []
+    skipped_count = 0
+    affected_class_ids: set[int] = set()
+
+    for row, course in resolved_rows:
+        pair = (row["student_code"].casefold(), course.id)
+        if pair in seen_in_file or pair in existing_pairs:
+            skipped_count += 1
+            continue
+        seen_in_file.add(pair)
+
+        matched_user = users_by_code.get(pair[0])
+        student_name = row["student_name"] or (matched_user.full_name if matched_user else row["student_code"])
+        department = row["department"] or (
+            matched_user.department if matched_user and matched_user.department else None
+        )
+        to_create.append(
+            StudentEnrollment(
+                student_code=row["student_code"],
+                student_name=student_name,
+                administrative_class=row["administrative_class"],
+                department=department,
+                class_id=course.id,
+            )
+        )
+        affected_class_ids.add(course.id)
+
+    if replace:
+        replaced_count = db.query(StudentEnrollment).delete(synchronize_session=False)
+
+    if to_create:
+        db.add_all(to_create)
+    db.commit()
+
+    # Cảnh báo nếu số sinh viên thực tế gán vào lớp vượt quá sức chứa phòng đã xếp
+    warnings: list[dict[str, Any]] = []
+    if affected_class_ids:
+        counts = dict(
+            db.query(StudentEnrollment.class_id, func.count(StudentEnrollment.id))
+            .filter(StudentEnrollment.class_id.in_(affected_class_ids))
+            .group_by(StudentEnrollment.class_id)
+            .all()
+        )
+        class_map = {c.id: c for c in all_classes if c.id in affected_class_ids}
+        session_rooms = (
+            db.query(TimetableSession.class_id, Room.room_code, Room.capacity)
+            .join(Room, Room.id == TimetableSession.room_id)
+            .filter(TimetableSession.class_id.in_(affected_class_ids))
+            .all()
+        )
+        min_room_by_class: dict[int, tuple[str, int]] = {}
+        for cid, r_code, r_cap in session_rooms:
+            current = min_room_by_class.get(cid)
+            if current is None or r_cap < current[1]:
+                min_room_by_class[cid] = (r_code, r_cap)
+
+        for cid in sorted(affected_class_ids, key=lambda x: class_map[x].class_code):
+            course = class_map[cid]
+            enrolled_total = counts.get(cid, 0)
+            room_info = min_room_by_class.get(cid)
+            if room_info and enrolled_total > room_info[1]:
+                warnings.append(
+                    {
+                        "row": 0,
+                        "message": (
+                            f"Lớp {course.class_code} hiện có {enrolled_total} sinh viên, "
+                            f"vượt sức chứa phòng {room_info[0]} ({room_info[1]} chỗ)."
+                        ),
+                    }
+                )
+            elif enrolled_total > course.student_count:
+                warnings.append(
+                    {
+                        "row": 0,
+                        "message": (
+                            f"Lớp {course.class_code} hiện có {enrolled_total} sinh viên, "
+                            f"lớn hơn sĩ số dự kiến ({course.student_count} SV)."
+                        ),
+                    }
+                )
+
+    return {
+        "message": f"Đã nhập {len(to_create)} liên kết sinh viên – lớp học phần",
+        "imported_count": len(to_create),
+        "skipped_count": skipped_count,
+        "replaced_count": replaced_count,
+        "warnings": warnings,
+    }
+
+
+@ops_router.delete("/enrollments/{enrollment_id}", summary="Gỡ liên kết sinh viên khỏi lớp học phần")
+def delete_enrollment(
+    enrollment_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    enrollment = db.query(StudentEnrollment).filter(StudentEnrollment.id == enrollment_id).first()
+    if enrollment is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy liên kết sinh viên – lớp học phần")
+    db.delete(enrollment)
+    db.commit()
+    return {"message": "Đã gỡ liên kết sinh viên khỏi lớp học phần"}
+
+
+@ops_router.post("/enrollments/bulk-delete", summary="Xóa hàng loạt liên kết sinh viên – lớp học phần")
+def bulk_delete_enrollments(
+    body: EnrollmentBulkDeleteRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
+):
+    ids = list(dict.fromkeys(body.enrollment_ids))
+    deleted = (
+        db.query(StudentEnrollment)
+        .filter(StudentEnrollment.id.in_(ids))
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {
+        "deleted_count": deleted,
+        "message": f"Đã xóa {deleted} liên kết sinh viên – lớp học phần",
+    }
