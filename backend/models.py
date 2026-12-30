@@ -32,6 +32,7 @@ class Room(Base):
     id = Column(Integer, primary_key=True, index=True)
 
     room_code = Column(String(20), unique=True, nullable=False)
+    room_number = Column(Integer, nullable=True)
     building = Column(String(100), nullable=False)
     floor = Column(Integer, nullable=True)
     capacity = Column(Integer, nullable=False)

@@ -279,7 +279,61 @@ def test_room_catalog_import_reads_optional_capacity_and_equipment(client: TestC
     assert rooms["OPT-DEF-102"]["capacity"] == 50
     assert rooms["OPT-DEF-102"]["equipment"] is None
 
+def test_room_import_preserves_source_room_code_and_room_number(client: TestClient):
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Du lieu"
 
+    worksheet.append([
+        "MÃ PHÒNG", "CƠ SỞ", "TÒA NHÀ",
+        "TẦNG", "SỐ PHÒNG", "CHỨC NĂNG PHÒNG", "SỨC CHỨA"
+    ])
+    worksheet.append([
+        "ma_phong", "co_so", "toa_nha",
+        "tang", "so_phong", "chuc_nang_phong", "suc_chua"
+    ])
+
+    worksheet.append([
+        "MYDI-LHP-703",
+        "MỸ ĐÌNH-LHP",
+        "KHỐI TOÀ C, TÒA NHÀ VAS, LƯU HỮU PHƯỚC",
+        7, 704, "PHÒNG HỌC THƯỜNG", 50
+    ])
+    worksheet.append([
+        "MYDI-LHP-704",
+        "MỸ ĐÌNH-LHP",
+        "KHỐI TOÀ C, TÒA NHÀ VAS, LƯU HỮU PHƯỚC",
+        7, 705, "PHÒNG MÁY TÍNH", 60
+    ])
+
+    file_buffer = BytesIO()
+    workbook.save(file_buffer)
+    workbook.close()
+
+    response = client.post(
+        "/api/rooms/import",
+        headers=auth_header(client, "officer01"),
+        files={
+            "file": (
+                "rooms_mapping_test.xlsx",
+                file_buffer.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+
+    assert response.status_code == 201, response.text
+
+    rooms = {
+        room["room_code"]: room
+        for room in client.get("/api/rooms").json()
+    }
+
+    assert rooms["MYDI-LHP-703"]["room_number"] == 704
+    assert rooms["MYDI-LHP-704"]["room_number"] == 705
+
+    assert rooms["MYDI-LHP-703"]["room_code"] == "MYDI-LHP-703"
+    assert rooms["MYDI-LHP-704"]["room_code"] == "MYDI-LHP-704"
 def test_room_bulk_delete_skips_scheduled_rooms(client: TestClient):
     sv_h = auth_header(client, "sv_minhanh")
     off_h = auth_header(client, "officer01")
