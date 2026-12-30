@@ -374,7 +374,6 @@ def get_rooms(db: Session = Depends(get_db)):
 @app.post("/api/rooms/import", status_code=status.HTTP_201_CREATED)
 async def import_room_catalog(
     file: UploadFile = File(...),
-    capacity: int = Form(default=40, gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([ROLE_ADMIN, ROLE_OFFICER])),
 ):
@@ -398,10 +397,37 @@ async def import_room_catalog(
         )
 
     room_codes = [row["room_code"] for row in result["rows"]]
+
     existing_codes = {
         code.casefold()
         for (code,) in db.query(Room.room_code).filter(Room.room_code.in_(room_codes)).all()
     }
+
+    # Chỉ kiểm tra sức chứa đối với những phòng thực sự cần nhập mới.
+    new_room_rows = [
+        row
+        for row in result["rows"]
+        if row["room_code"].casefold() not in existing_codes
+    ]
+
+    missing_capacity = [
+        {
+            "row": row["source_row"],
+            "message": f"Phòng {row['room_code']} chưa có Sức chứa. Vui lòng bổ sung số chỗ hợp lệ.",
+        }
+        for row in new_room_rows
+        if row.get("capacity") is None
+    ]
+
+    if missing_capacity:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Không thể nhập danh sách phòng vì thiếu thông tin sức chứa.",
+                "errors": missing_capacity,
+            },
+        )
+
     new_rooms = [
         Room(
             room_code=row["room_code"],
@@ -410,22 +436,20 @@ async def import_room_catalog(
             floor=row["floor"],
             room_type=row["room_type"],
             notes=row["notes"],
-            capacity=row["capacity"] if row.get("capacity") is not None else capacity,
+            capacity=row["capacity"],
             equipment=row.get("equipment"),
         )
-        for row in result["rows"]
-        if row["room_code"].casefold() not in existing_codes
+        for row in new_room_rows
     ]
+
     skipped_count = len(result["rows"]) - len(new_rooms)
+
     from_file_cap = sum(
-        1
-        for row in result["rows"]
-        if row["room_code"].casefold() not in existing_codes and row.get("capacity") is not None
+        1 for row in new_room_rows if row.get("capacity") is not None
     )
+
     from_file_eq = sum(
-        1
-        for row in result["rows"]
-        if row["room_code"].casefold() not in existing_codes and row.get("equipment")
+        1 for row in new_room_rows if row.get("equipment")
     )
 
     try:
@@ -436,8 +460,9 @@ async def import_room_catalog(
                 action="IMPORT",
                 target_code=file.filename or "rooms.xlsx",
                 summary=(
-                    f"Đã nhập {len(new_rooms)} phòng (mặc định {capacity} chỗ; "
-                    f"{from_file_cap} theo cột sức chứa, {from_file_eq} có thiết bị); "
+                    f"Đã nhập {len(new_rooms)} phòng "
+                    f"({from_file_cap} có sức chứa từ file, "
+                    f"{from_file_eq} có thiết bị); "
                     f"bỏ qua {skipped_count} mã đã có"
                 ),
                 actor_name=current_user.full_name,
@@ -453,7 +478,6 @@ async def import_room_catalog(
         "message": "Đã nhập danh sách phòng",
         "imported_count": len(new_rooms),
         "skipped_count": skipped_count,
-        "capacity": capacity,
     }
 
 
